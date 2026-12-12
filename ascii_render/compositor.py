@@ -11,7 +11,7 @@ import bpy
 from . import ascii_engine, dither, fonts, outlines
 
 OWNER = 'ascii_render_owned'
-SCHEMA = 10
+SCHEMA = 11
 
 # Group inputs driven from Scene.ascii_render.
 # Tuple format: (Socket Name, Socket Type, Property Name, Driver Expression)
@@ -187,10 +187,10 @@ def _apply_finish(g, inputs, image, dimensions, uv):
     src_a = g.node('CompositorNodeSeparateColor', 'Finish alpha preserve')
     g.put(src_a.inputs[0], image)
 
-    # 2. Crisp horizontal Scanlines (pure pixel-Y cosine modulation)
-    py = g.math('MULTIPLY', uv[1], dimensions[1])
-    wave = g.math('MULTIPLY', g.math('SUBTRACT', 1.0, g.math('COSINE', g.math('MULTIPLY', py, math.pi))), 0.5)
-    scan_mult = g.math('SUBTRACT', 1.0, g.math('MULTIPLY', inputs['Finish Scanlines'], g.math('MULTIPLY', wave, 0.30)))
+    # 2. Resolution-independent horizontal Scanlines (240 virtual CRT lines across height)
+    wave = g.math('MULTIPLY', g.math('SUBTRACT', 1.0,
+                  g.math('COSINE', g.math('MULTIPLY', uv[1], 240.0 * 2.0 * math.pi))), 0.5)
+    scan_mult = g.math('SUBTRACT', 1.0, g.math('MULTIPLY', inputs['Finish Scanlines'], g.math('MULTIPLY', wave, 0.28)))
 
     # 3. Cinematic Radial Vignette
     dx = g.math('MULTIPLY', g.math('SUBTRACT', uv[0], 0.5), 2.0)
@@ -315,13 +315,15 @@ def effect_node(scene):
 
 
 def bind_controls(node, scene):
+    from .properties import enum_int_value
     settings = scene.ascii_render
     for name, socket_type, prop, expression in CONTROLS:
         socket = node.inputs[name]
-        value = getattr(settings, prop)
         rna_prop = settings.bl_rna.properties[prop]
         if rna_prop.type == 'ENUM':
-            value = next(item.value for item in rna_prop.enum_items if item.identifier == value)
+            value = enum_int_value(settings, prop)
+        else:
+            value = getattr(settings, prop)
         if socket_type == 'NodeSocketBool':
             socket.default_value = bool(eval(expression, {'__builtins__': {}}, {'value': value}))
         elif socket_type == 'NodeSocketInt':

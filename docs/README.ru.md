@@ -18,7 +18,7 @@
 
 ## Установка
 
-1. Собери или возьми архив **dist/ascii_render-2.0.0.zip** (не распаковывая).
+1. Собери или возьми архив **dist/ascii_render-2.1.0.zip** (не распаковывая).
 2. В Blender открой **Edit → Preferences → Add-ons → ▼ → Install from Disk…**.
 3. Выбери ZIP и включи **ASCII & Dither Render**.
 4. Открой боковую панель 3D-вида **N → ASCII** (или **Render Properties → ASCII & Dither Render**) и нажми **Add ASCII & Dither Render**.
@@ -48,6 +48,6 @@
 
 ~~~sh
 python tools/build.py
-blender --background --factory-startup --command extension validate dist/ascii_render-2.0.0.zip
+blender --background --factory-startup --command extension validate dist/ascii_render-2.1.0.zip
 blender --background --factory-startup --python-exit-code 1 --python tests/test_v2_suite.py
 ~~~

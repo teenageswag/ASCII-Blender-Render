@@ -260,16 +260,16 @@ def build_dither(g, inputs, original, dimensions, uv, outlines_mask):
     t_bayer2 = _tex_threshold(bayer_image(1), 2, 'Bayer 2x2')
     t_blue = _tex_threshold(blue_noise_image(64), 64, 'Blue Noise 64')
 
-    # Continuous rotated coordinates for crisp smooth Halftone Dots & Lines
-    px_x = g.math('MULTIPLY', uv[0], dimensions[0])
-    px_y = g.math('MULTIPLY', uv[1], dimensions[1])
-    # Period scales smoothly with virtual pixel size (minimum 4px so circles/lines look crisp)
-    period = g.math('MAXIMUM', g.math('MULTIPLY', cell_px, 2.5), 4.0)
+    # Continuous resolution-independent isotropic coordinates for smooth Halftone Dots & Lines
+    dot_cols = g.math('MAXIMUM', g.math('DIVIDE', grid_w, 3.0), 12.0)
+    aspect = g.math('DIVIDE', dimensions[1], g.math('MAXIMUM', dimensions[0], 1.0))
+    sx = g.math('MULTIPLY', uv[0], dot_cols)
+    sy = g.math('MULTIPLY', uv[1], g.math('MULTIPLY', dot_cols, aspect))
     ang = inputs['Dither Angle']
     ca = g.math('COSINE', ang)
     sa = g.math('SINE', ang)
-    ru = g.math('DIVIDE', g.math('SUBTRACT', g.math('MULTIPLY', px_x, ca), g.math('MULTIPLY', px_y, sa)), period)
-    rv = g.math('DIVIDE', g.math('ADD', g.math('MULTIPLY', px_x, sa), g.math('MULTIPLY', px_y, ca)), period)
+    ru = g.math('SUBTRACT', g.math('MULTIPLY', sx, ca), g.math('MULTIPLY', sy, sa))
+    rv = g.math('ADD', g.math('MULTIPLY', sx, sa), g.math('MULTIPLY', sy, ca))
 
     du = g.math('SUBTRACT', g.math('FRACT', ru), 0.5)
     dv = g.math('SUBTRACT', g.math('FRACT', rv), 0.5)

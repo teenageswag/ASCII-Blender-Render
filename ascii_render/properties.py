@@ -1,4 +1,4 @@
-"""Clean, artist-friendly scene settings for ASCII & Dither Render 2.0."""
+"""Clean, bilingual, artist-friendly scene settings for ASCII & Dither Render."""
 
 import math
 import bpy
@@ -11,7 +11,7 @@ from bpy.props import (
     StringProperty,
 )
 
-from . import compositor, dither
+from . import compositor, dither, i18n
 
 
 def _refresh_atlas(self, context):
@@ -28,6 +28,12 @@ def _refresh_preview(self, context):
     sync_all()
 
 
+def _refresh_ui(self, context):
+    for window in bpy.context.window_manager.windows:
+        for area in window.screen.areas:
+            area.tag_redraw()
+
+
 def object_ascii_get(obj):
     from .coverage import EXCLUDE_KEY
     return not bool(obj.get(EXCLUDE_KEY, 0))
@@ -41,16 +47,159 @@ def object_ascii_set(obj, value):
         sync_scene(scene)
 
 
-_PALETTE_ITEMS = [
-    (key, label, f'Curated 4-tone {label} palette', idx)
+# Bilingual enum specifications: (id, EN, RU, EN_desc, RU_desc, [icon], int_value)
+_SPEC_EFFECT_MODE = (
+    ('ASCII', 'ASCII', 'ASCII', 'Stylized ASCII typography, blocks, or halftone dots',
+     'Стилизованный ASCII-рендер (шрифты, блоки, точки)', 'FONT_DATA', 0),
+    ('DITHER', 'Dither', 'Dither (Дизер)', 'Stylized Bayer, Blue Noise, Halftone, or Line dithering',
+     'Дизеринг: Bayer, Blue Noise, растровые точки и гравюра', 'TEXTURE', 1),
+)
+_SPEC_PREVIEW_MODE = (
+    ('ALWAYS', 'Whole View', 'Весь вид', 'Preview in free navigation and camera view',
+     'Предпросмотр и в свободном виде, и в камере', 0),
+    ('CAMERA', 'Camera Only', 'Только камера', 'Preview only inside the camera frame (Numpad 0)',
+     'Предпросмотр только внутри рамки камеры (Numpad 0)', 1),
+)
+_SPEC_GRID_MODE = (
+    ('COLUMNS', 'Columns', 'Колонки', 'Same character count in viewport and final render',
+     'Одинаковое число символов во вьюпорте и на рендере', 0),
+    ('PIXELS', 'Cell Pixels', 'Пиксели', 'Fixed cell pixel width',
+     'Фиксированная ширина ячейки в пикселях', 1),
+)
+_SPEC_FONT_STYLE = (
+    ('MODERN', 'Modern Mono', 'Modern Mono', 'Smooth vector SDF font with adjustable stroke weight',
+     'Гладкий векторный SDF-шрифт с настройкой толщины линий', 0),
+    ('PIXEL', 'Retro Pixel', 'Ретро Пиксель', 'Crisp hard-edged 8x12 terminal pixel font',
+     'Чёткий пиксельный шрифт 8×12 в стиле терминала', 1),
+)
+_SPEC_CHARSET = (
+    ('EDITORIAL', 'Editorial', 'Editorial (Чистый)', 'Balanced modern ramp ( .,:;i1tfLCG08@)',
+     'Сбалансированный современный набор ( .,:;i1tfLCG08@)', 0),
+    ('STANDARD', 'Standard', 'Стандартный', 'Classic 10-character ASCII ramp ( .:-=+*#%@)',
+     'Классический ASCII-набор ( .:-=+*#%@)', 1),
+    ('MINIMAL', 'Minimal', 'Минимализм', 'Clean bold 7-character ramp ( .:+xX#)',
+     'Лаконичный набор из 7 символов ( .:+xX#)', 2),
+    ('TECHNICAL', 'Technical', 'Технический', 'Geometric engineering symbols ( .-+*/=#@)',
+     'Геометрические символы для чертежей ( .-+*/=#@)', 3),
+    ('DETAILED', 'Detailed', 'Детальный', 'Extended 68-character full ASCII ramp',
+     'Расширенный набор из 68 символов ASCII', 4),
+    ('BLOCKS', 'Shade Blocks', 'Блоки (░▒▓█)', 'Geometric stipple & solid blocks ( ░▒▓█)',
+     'Геометрические блоки плотности ( ░▒▓█)', 5),
+    ('DOTS', 'Halftone Dots', 'Точки (·•◦○◎●)', 'Circular rings & dots ( ·•◦○◎●)',
+     'Круги и кольца разного размера ( ·•◦○◎●)', 6),
+    ('CUSTOM', 'Custom', 'Свои символы', 'Type your own character sequence',
+     'Задать собственный набор символов', 7),
+)
+_SPEC_ASCII_COLOR = (
+    ('SCENE', 'Scene Color', 'Цвет сцены', 'Vibrant scene colors on background',
+     'Цвета сцены на выбранном фоне', 0),
+    ('MONO', 'Monochrome', 'Монохром', 'Single ink color over background',
+     'Один цвет символов на фоне', 1),
+    ('DUOTONE', 'Duotone', 'Дуотон', 'Blend between Shadow Ink and Highlight Ink',
+     'Плавный градиент от тёмного цвета к светлому', 2),
+    ('TERMINAL', 'Full Terminal', 'Полный цвет (FG+BG)', 'Both glyph ink and cell background use scene colors',
+     'Цвета сцены и на символах, и на фоне каждой ячейки', 3),
+    ('ORIGINAL', 'Original Fill', 'Оригинал в маске', 'Show original 3D shading through glyph cutouts',
+     'Оригинальный 3D-рендер внутри контура символов', 4),
+)
+_SPEC_COLOR_SOURCE = (
+    ('COMBINED', 'Lit Render', 'С освещением', 'Use final shaded & lit scene colors',
+     'Использовать итоговые цвета со светом и тенями', 0),
+    ('DIFFUSE', 'Flat Albedo', 'Чистый цвет (Albedo)', 'Use unlit diffuse color (EEVEE live & Cycles F12)',
+     'Плоский цвет материалов без теней', 1),
+)
+_SPEC_DITHER_PATTERN = (
+    ('BAYER4', 'Bayer 4×4', 'Bayer 4×4', 'Classic crisp 16-level ordered pixel dither',
+     'Классический чёткий пиксельный дизер 4×4', 0),
+    ('BAYER8', 'Bayer 8×8', 'Bayer 8×8', 'Fine 64-level ordered dither for smooth gradients',
+     'Детальный упорядоченный дизер 8×8 (как Obra Dinn)', 1),
+    ('BAYER2', 'Bayer 2×2', 'Bayer 2×2', 'Chunky graphic 4-level cross-hatch dither',
+     'Крупная графичная сетка 2×2', 2),
+    ('BLUENOISE', 'Blue Noise', 'Blue Noise (Зерно)', 'Organic seamless stipple with zero grid pattern',
+     'Органичное зерно без повторяющейся решётки', 3),
+    ('HALFTONE', 'Halftone Dots', 'Растровые точки', 'Smooth circular print / comic / risograph dots',
+     'Гладкие круглые точки как в печати и комиксах', 4),
+    ('LINES', 'Engraving Lines', 'Гравюра (Линии)', 'Smooth angled parallel engraving lines',
+     'Параллельная гравюрная штриховка под углом', 5),
+)
+_SPEC_DITHER_RES = (
+    ('PIXELS', 'Pixel Size', 'В пикселях', 'Set size in raw pixels (varies with output resolution)',
+     'Размер в сырых пикселях (зависит от разрешения)', 0),
+    ('WIDTH', 'Fixed Detail', 'Одинаково везде', 'Consistent visual scale in Viewport, Camera, and F12',
+     'Одинаковый масштаб во вьюпорте, камере и на F12', 1),
+)
+_SPEC_DITHER_COLOR = (
+    ('DUOTONE', 'Duotone (1-Bit)', 'Дуотон (1-Bit)', 'Classic 2-color ink & paper dithering',
+     'Классический двухцветный дизер (светлый + тёмный)', 0),
+    ('PALETTE', 'Palette', 'Палитра', 'Curated 4-color palettes or Custom 3-Tone',
+     'Готовые 4-цветные палитры или своя 3-цветная', 1),
+    ('SCENE', 'Scene Color (RGB)', 'Цвет сцены (RGB)', 'Quantized RGB retro dithering (PS1 / VGA)',
+     'Полноцветное ретро-квантование RGB (PS1 / VGA)', 2),
+    ('TINTED', 'Tinted Luma', 'Цветной тон', 'Dithered luminance preserving clean scene colors',
+     'Дизеринг яркости с сохранением чистых цветов сцены', 3),
+)
+_SPEC_PALETTE = tuple(
+    (key, label, label, f'Curated 4-tone {label} palette', f'Готовая 4-цветная палитра {label}', idx)
     for idx, (key, label, _) in enumerate(dither.PALETTE_DEFS)
-] + [
-    ('CUSTOM', 'Custom 3-Tone', 'Pick your own Dark, Mid, and Light colors', len(dither.PALETTE_DEFS)),
-]
+) + (
+    ('CUSTOM', 'Custom 3-Tone', 'Своя (3 цвета)', 'Pick Dark, Mid, and Light colors',
+     'Выбрать тёмный, средний и светлый цвета вручную', len(dither.PALETTE_DEFS)),
+)
+_SPEC_WORLD = (
+    ('EFFECT', 'Stylized', 'Как эффект', 'Apply the effect to the world background too',
+     'Применять эффект и к фону мира', 0),
+    ('ORIGINAL', 'Original Sky', 'Оригинальный фон', 'Keep the original world sky or compositor background',
+     'Оставить исходный фон мира без эффекта', 1),
+    ('SOLID', 'Clean Color', 'Чистый цвет фона', 'Clean solid background color behind 3D objects',
+     'Ровный чистый цвет фона за 3D-объектами (без шума)', 2),
+    ('TRANSPARENT', 'Transparent', 'Прозрачный', 'Remove the world background cleanly (RGBA)',
+     'Убрать фон мира (прозрачность для PNG/EXR)', 3),
+)
+
+ENUM_VALUE_MAP = {}
+for _prop_name, _spec in (
+    ('effect_mode', _SPEC_EFFECT_MODE),
+    ('preview_mode', _SPEC_PREVIEW_MODE),
+    ('ascii_grid_mode', _SPEC_GRID_MODE),
+    ('ascii_font_style', _SPEC_FONT_STYLE),
+    ('ascii_charset', _SPEC_CHARSET),
+    ('ascii_color_mode', _SPEC_ASCII_COLOR),
+    ('ascii_color_source', _SPEC_COLOR_SOURCE),
+    ('dither_pattern', _SPEC_DITHER_PATTERN),
+    ('dither_res_mode', _SPEC_DITHER_RES),
+    ('dither_color_mode', _SPEC_DITHER_COLOR),
+    ('dither_palette', _SPEC_PALETTE),
+    ('world_mode', _SPEC_WORLD),
+):
+    ENUM_VALUE_MAP[_prop_name] = {entry[0]: entry[-1] for entry in _spec}
+
+
+def enum_int_value(settings, prop_name):
+    """Safely return integer enum index for static or dynamic EnumProperty."""
+    val = getattr(settings, prop_name)
+    mapping = ENUM_VALUE_MAP.get(prop_name)
+    if mapping is not None and val in mapping:
+        return mapping[val]
+    rna_prop = settings.bl_rna.properties[prop_name]
+    for item in rna_prop.enum_items:
+        if item.identifier == val:
+            return item.value
+    return 0
 
 
 class ASCII_RenderSettings(bpy.types.PropertyGroup):
-    # --- Top-Level Controls ---
+    # --- Language & Top-Level ---
+    ui_language: EnumProperty(
+        name='Language',
+        default='AUTO',
+        options=set(),
+        items=[
+            ('AUTO', 'Auto', 'Follow Blender UI language automatically'),
+            ('RU', 'RU', 'Интерфейс на русском языке'),
+            ('EN', 'EN', 'English interface'),
+        ],
+        update=_refresh_ui,
+    )
     enabled: BoolProperty(
         name='Enable Effect',
         default=True,
@@ -59,11 +208,8 @@ class ASCII_RenderSettings(bpy.types.PropertyGroup):
     )
     effect_mode: EnumProperty(
         name='Effect',
-        default='ASCII',
-        items=[
-            ('ASCII', 'ASCII', 'Render the frame with crisp typography, blocks, or halftone dots', 'FONT_DATA', 0),
-            ('DITHER', 'Dither', 'Render the frame with Bayer, Blue Noise, Halftone, or Line dithering', 'TEXTURE', 1),
-        ],
+        default=0,
+        items=i18n.make_enum_callback('effect_mode', _SPEC_EFFECT_MODE),
         update=_refresh_passes,
     )
     strength: FloatProperty(
@@ -80,17 +226,14 @@ class ASCII_RenderSettings(bpy.types.PropertyGroup):
         name='Viewport Preview',
         default=False,
         options=set(),
-        description='Show live effect preview in 3D viewports (use Rendered or Material Preview shading)',
+        description='Show live effect preview in 3D viewports (use Rendered shading to match F12)',
         update=_refresh_preview,
     )
     preview_mode: EnumProperty(
         name='Preview Area',
-        default='ALWAYS',
+        default=0,
         options=set(),
-        items=[
-            ('ALWAYS', 'Whole Viewport', 'Preview in both free navigation and camera view'),
-            ('CAMERA', 'Camera Only', 'Preview only inside the camera frame (Numpad 0)'),
-        ],
+        items=i18n.make_enum_callback('preview_mode', _SPEC_PREVIEW_MODE),
         update=_refresh_preview,
     )
 
@@ -99,20 +242,17 @@ class ASCII_RenderSettings(bpy.types.PropertyGroup):
     # =========================================================================
     ascii_grid_mode: EnumProperty(
         name='Grid Sizing',
-        default='COLUMNS',
-        items=[
-            ('COLUMNS', 'Columns', 'Keep the same character count across viewport and final render', 0),
-            ('PIXELS', 'Cell Pixels', 'Keep fixed cell pixel width (character count changes with resolution)', 1),
-        ],
+        default=0,
+        items=i18n.make_enum_callback('ascii_grid_mode', _SPEC_GRID_MODE),
     )
     ascii_columns: IntProperty(
         name='Columns',
         default=120,
-        min=12,
-        max=480,
-        soft_min=32,
+        min=16,
+        max=400,
+        soft_min=36,
         soft_max=220,
-        description='Number of character columns across the frame; more columns = finer detail',
+        description='Character columns across the frame (more columns = finer detail)',
     )
     ascii_cell_pixels: FloatProperty(
         name='Cell Width',
@@ -120,37 +260,24 @@ class ASCII_RenderSettings(bpy.types.PropertyGroup):
         min=4.0,
         max=64.0,
         subtype='PIXEL',
-        description='Width of each character cell in pixels',
     )
     ascii_cell_aspect: FloatProperty(
         name='Cell Aspect',
         default=1.5,
         min=0.6,
         max=2.5,
-        description='Height-to-width ratio of each character cell (1.5 matches standard monospace)',
+        description='Height-to-width ratio of each cell (1.5 for letters, 1.0 for square dots)',
     )
     ascii_font_style: EnumProperty(
         name='Font Style',
-        default='MODERN',
-        items=[
-            ('MODERN', 'Modern Mono', 'Smooth analytical vector SDF typography with adjustable stroke weight', 0),
-            ('PIXEL', 'Retro Pixel', 'Crisp hard-edged 8x12 terminal pixel font', 1),
-        ],
+        default=0,
+        items=i18n.make_enum_callback('ascii_font_style', _SPEC_FONT_STYLE),
     )
     ascii_charset: EnumProperty(
         name='Characters',
-        default='EDITORIAL',
+        default=0,
         options=set(),
-        items=[
-            ('EDITORIAL', 'Editorial', 'Balanced modern ramp ( .,:;i1tfLCG08@)'),
-            ('STANDARD', 'Standard', 'Classic 10-character ASCII ramp ( .:-=+*#%@)'),
-            ('MINIMAL', 'Minimal', 'Clean bold 7-character ramp ( .:+xX#)'),
-            ('TECHNICAL', 'Technical', 'Geometric engineering symbols ( .-+*/=#@)'),
-            ('DETAILED', 'Detailed', 'Extended 68-character full ASCII density ramp'),
-            ('BLOCKS', 'Shade Blocks', 'Geometric stipple & solid blocks ( ░▒▓█)'),
-            ('DOTS', 'Halftone Dots', 'Circular rings & dots ( ·•◦○◎●)'),
-            ('CUSTOM', 'Custom', 'Type your own character sequence'),
-        ],
+        items=i18n.make_enum_callback('ascii_charset', _SPEC_CHARSET),
         update=_refresh_atlas,
     )
     ascii_custom_chars: StringProperty(
@@ -158,63 +285,49 @@ class ASCII_RenderSettings(bpy.types.PropertyGroup):
         default=' .,:;i1tfLCG08@',
         maxlen=128,
         options=set(),
-        description='Characters ordered from dark to bright (include a leading space for empty shadows)',
         update=_refresh_atlas,
     )
     ascii_sort_density: BoolProperty(
         name='Auto-Sort by Density',
         default=True,
         options=set(),
-        description='Sort custom characters automatically from lightest to darkest ink coverage',
         update=_refresh_atlas,
     )
     ascii_glyph_scale: FloatProperty(
         name='Glyph Size',
         default=0.92,
-        min=0.30,
-        max=1.15,
+        min=0.35,
+        max=1.12,
         subtype='FACTOR',
-        description='Size of each glyph inside its cell',
     )
     ascii_stroke_weight: FloatProperty(
         name='Stroke Weight',
-        default=0.52,
-        min=0.10,
+        default=0.54,
+        min=0.12,
         max=1.0,
         subtype='FACTOR',
-        description='Line thickness of Modern Mono vector glyphs (thin editorial to bold)',
     )
     ascii_dynamic_size: FloatProperty(
         name='Dynamic Size',
-        default=0.45,
+        default=0.35,
         min=0.0,
         max=1.0,
         subtype='FACTOR',
-        description='Shrink darker and distant glyphs while keeping highlights and silhouettes bold',
         update=_refresh_passes,
     )
 
     # --- ASCII Color ---
     ascii_color_mode: EnumProperty(
         name='Color Mode',
-        default='SCENE',
-        items=[
-            ('SCENE', 'Scene Color', 'Vibrant scene colors on background with optional cell tint', 0),
-            ('MONO', 'Monochrome', 'Single ink color over background', 1),
-            ('DUOTONE', 'Duotone', 'Blend smoothly between Shadow Ink and Highlight Ink', 2),
-            ('TERMINAL', 'Full Terminal', 'Both glyph ink and cell background use harmonized scene colors', 3),
-            ('ORIGINAL', 'Original Fill', 'Mask the original 3D shaded render directly through the glyph shapes', 4),
-        ],
+        default=0,
+        items=i18n.make_enum_callback('ascii_color_mode', _SPEC_ASCII_COLOR),
         update=_refresh_passes,
     )
     ascii_color_source: EnumProperty(
         name='Color Source',
-        default='COMBINED',
+        default=0,
         options=set(),
-        items=[
-            ('COMBINED', 'Lit Render', 'Use final shaded & lit scene colors'),
-            ('DIFFUSE', 'Flat Albedo', 'Use unlit diffuse base color (EEVEE live & Cycles F12)'),
-        ],
+        items=i18n.make_enum_callback('ascii_color_source', _SPEC_COLOR_SOURCE),
         update=_refresh_passes,
     )
     ascii_foreground: FloatVectorProperty(
@@ -224,7 +337,6 @@ class ASCII_RenderSettings(bpy.types.PropertyGroup):
         default=(0.82, 0.96, 0.88, 1.0),
         min=0.0,
         max=1.0,
-        description='Primary glyph ink color (or highlight color in Duotone mode)',
     )
     ascii_foreground_shadow: FloatVectorProperty(
         name='Shadow Ink',
@@ -233,158 +345,138 @@ class ASCII_RenderSettings(bpy.types.PropertyGroup):
         default=(0.14, 0.28, 0.62, 1.0),
         min=0.0,
         max=1.0,
-        description='Dark-tone glyph ink color in Duotone mode',
     )
     ascii_background: FloatVectorProperty(
         name='Background',
         subtype='COLOR',
         size=4,
-        default=(0.005, 0.008, 0.014, 1.0),
+        default=(0.006, 0.009, 0.015, 1.0),
         min=0.0,
         max=1.0,
-        description='Canvas background color behind the characters',
     )
     ascii_color_brightness: FloatProperty(
         name='Brightness',
-        default=1.45,
+        default=1.55,
         min=0.1,
         max=5.0,
         soft_max=3.0,
-        description='Brightness multiplier for scene-colored glyphs',
     )
     ascii_saturation: FloatProperty(
         name='Saturation',
-        default=1.05,
+        default=1.08,
         min=0.0,
         max=2.5,
         soft_max=2.0,
-        description='Color saturation of scene-colored glyphs',
     )
     ascii_cell_bg_tint: FloatProperty(
-        name='Cell BG Tint',
-        default=0.18,
+        name='Cell Glow Tint',
+        default=0.0,
         min=0.0,
         max=1.0,
         subtype='FACTOR',
-        description='Subtly tint each character cell background with the scene color for richer depth',
     )
     ascii_terminal_bg_dark: FloatProperty(
         name='BG Darkness',
-        default=0.78,
+        default=0.76,
         min=0.2,
         max=0.98,
         subtype='FACTOR',
-        description='How dark the cell background stays relative to the foreground glyph in Full Terminal mode',
     )
     transparent_background: BoolProperty(
         name='Transparent Background',
         default=False,
-        description='Output transparent background (alpha channel) for compositing',
     )
 
     # --- ASCII Tone, Depth & Outlines ---
     ascii_exposure: FloatProperty(
         name='Exposure',
-        default=0.0,
+        default=0.30,
         min=-6.0,
         max=6.0,
         soft_min=-3.0,
         soft_max=3.0,
-        description='Exposure adjustment in stops for character density selection',
     )
     ascii_contrast: FloatProperty(
         name='Contrast',
-        default=1.12,
+        default=1.10,
         min=0.1,
         max=4.0,
         soft_max=2.5,
-        description='Tonal contrast of the character ramp',
     )
     ascii_gamma: FloatProperty(
         name='Gamma',
-        default=1.0,
+        default=1.10,
         min=0.2,
         max=4.0,
         soft_max=2.5,
-        description='Midtone curve adjustment',
     )
     ascii_invert: BoolProperty(
         name='Invert Tone',
         default=False,
-        description='Use dense characters in shadows and light characters in highlights (great for light paper backgrounds)',
     )
     ascii_shadow_cutoff: FloatProperty(
         name='Shadow Cutoff',
-        default=0.06,
+        default=0.01,
         min=0.0,
         max=0.60,
         subtype='FACTOR',
-        description='Leave dark shadows cleanly empty for crisp negative space',
     )
     ascii_tone_dither: FloatProperty(
-        name='Anti-Banding Dither',
-        default=0.38,
+        name='Smooth Gradients',
+        default=0.35,
         min=0.0,
         max=1.0,
         subtype='FACTOR',
-        description='Subtle Bayer dithering across cells to eliminate flat character bands on smooth gradients',
     )
     ascii_detail: FloatProperty(
         name='Detail Boost',
-        default=0.25,
+        default=0.22,
         min=0.0,
         max=1.0,
         subtype='FACTOR',
-        description='Enhance local midtone shading detail without lifting dark shadows',
     )
     ascii_depth_fade: FloatProperty(
         name='Depth Fade',
-        default=0.25,
+        default=0.15,
         min=0.0,
         max=1.0,
         subtype='FACTOR',
-        description='Fade distant characters gently toward the background for aerial depth',
         update=_refresh_passes,
     )
     ascii_depth_range: FloatProperty(
-        name='Depth Range',
-        default=12.0,
+        name='Depth Distance',
+        default=14.0,
         min=0.1,
         max=500.0,
         soft_max=60.0,
         subtype='DISTANCE',
-        description='Scene distance where depth sizing and fade reach their midpoint',
     )
     ascii_outlines: BoolProperty(
-        name='Directional Outlines',
+        name='Outlines',
         default=True,
-        description='Draw crisp directional strokes (─ │ ╱ ╲) along object silhouettes and creases',
         update=_refresh_passes,
     )
     ascii_edge_sensitivity: FloatProperty(
         name='Sensitivity',
-        default=0.42,
+        default=0.45,
         min=0.05,
         max=1.5,
         soft_max=1.0,
-        description='Higher values detect finer edges; lower values keep only strong silhouettes',
     )
     ascii_geo_edges: FloatProperty(
-        name='Geometry Edges',
-        default=0.75,
+        name='3D Geometry Edges',
+        default=0.80,
         min=0.0,
         max=1.5,
         subtype='FACTOR',
-        description='Weight of 3D depth, normal creases, and object boundaries (0 = brightness edges only)',
         update=_refresh_passes,
     )
     ascii_outline_boost: FloatProperty(
-        name='Outline Boost',
-        default=0.20,
+        name='Outline Highlight',
+        default=0.22,
         min=0.0,
         max=1.0,
         subtype='FACTOR',
-        description='Subtle brightness boost on outline strokes so silhouettes pop clearly',
     )
 
     # =========================================================================
@@ -392,23 +484,13 @@ class ASCII_RenderSettings(bpy.types.PropertyGroup):
     # =========================================================================
     dither_pattern: EnumProperty(
         name='Pattern',
-        default='BAYER8',
-        items=[
-            ('BAYER4', 'Bayer 4×4', 'Classic crisp 16-level ordered pixel dither', 0),
-            ('BAYER8', 'Bayer 8×8', 'Fine 64-level ordered dither for rich retro gradients', 1),
-            ('BAYER2', 'Bayer 2×2', 'Chunky graphic 4-level cross-hatch dither', 2),
-            ('BLUENOISE', 'Blue Noise', 'Organic, film-like seamless stipple with zero grid artifacts', 3),
-            ('HALFTONE', 'Halftone Dots', 'Smooth circular print / comic / risograph halftone screen', 4),
-            ('LINES', 'Engraving Lines', 'Smooth angled parallel line-screen shading', 5),
-        ],
+        default=1,  # BAYER8
+        items=i18n.make_enum_callback('dither_pattern', _SPEC_DITHER_PATTERN),
     )
     dither_res_mode: EnumProperty(
-        name='Grid Sizing',
-        default='PIXELS',
-        items=[
-            ('PIXELS', 'Pixel Size', 'Set dither dot/pixel size directly in pixels', 0),
-            ('WIDTH', 'Target Width', 'Keep a fixed virtual pixel width across viewport and final render', 1),
-        ],
+        name='Sizing',
+        default=1,  # WIDTH (resolution-independent WYSIWYG across Viewport/Camera/F12!)
+        items=i18n.make_enum_callback('dither_res_mode', _SPEC_DITHER_RES),
     )
     dither_pixel_size: FloatProperty(
         name='Pixel Size',
@@ -417,16 +499,15 @@ class ASCII_RenderSettings(bpy.types.PropertyGroup):
         max=24.0,
         soft_max=12.0,
         subtype='PIXEL',
-        description='Size of each dither pixel (1 px = native crispness; 2-4 px = retro pixel art)',
     )
     dither_target_width: IntProperty(
-        name='Target Width',
+        name='Detail Width',
         default=480,
-        min=64,
+        min=80,
         max=1920,
         soft_min=160,
         soft_max=960,
-        description='Fixed virtual horizontal resolution for consistent dither density',
+        description='Virtual horizontal resolution — identical density in Viewport, Camera, and F12',
     )
     dither_spread: FloatProperty(
         name='Dither Amount',
@@ -434,7 +515,6 @@ class ASCII_RenderSettings(bpy.types.PropertyGroup):
         min=0.0,
         max=1.5,
         subtype='FACTOR',
-        description='0 = hard posterized bands; 1 = full balanced dithering',
     )
     dither_angle: FloatProperty(
         name='Screen Angle',
@@ -442,34 +522,26 @@ class ASCII_RenderSettings(bpy.types.PropertyGroup):
         min=-math.pi,
         max=math.pi,
         subtype='ANGLE',
-        description='Rotation angle for Halftone Dots and Engraving Lines',
     )
 
     # --- Dither Color & Palette ---
     dither_color_mode: EnumProperty(
         name='Color Mode',
-        default='DUOTONE',
-        items=[
-            ('DUOTONE', 'Duotone (1-Bit)', 'Classic 2-color ink & paper dithering', 0),
-            ('PALETTE', 'Palette', 'Curated 4-color retro/print palettes or Custom 3-Tone', 1),
-            ('SCENE', 'Scene Color', 'Full RGB quantized retro dithering (PS1 / VGA / CGA)', 2),
-            ('TINTED', 'Tinted Luma', 'Clean dithered luminance preserving smooth scene hue', 3),
-        ],
+        default=0,  # DUOTONE
+        items=i18n.make_enum_callback('dither_color_mode', _SPEC_DITHER_COLOR),
     )
     dither_palette: EnumProperty(
         name='Palette',
-        default='OBRA',
-        items=_PALETTE_ITEMS,
-        description='Choose a curated 4-stop color palette or Custom 3-Tone',
+        default=1,  # OBRA
+        items=i18n.make_enum_callback('dither_palette', _SPEC_PALETTE),
     )
     dither_light_color: FloatVectorProperty(
         name='Light Color',
         subtype='COLOR',
         size=4,
-        default=(0.86, 0.78, 0.62, 1.0),
+        default=(0.92, 0.84, 0.68, 1.0),
         min=0.0,
         max=1.0,
-        description='Highlight / paper color',
     )
     dither_mid_color: FloatVectorProperty(
         name='Mid Color',
@@ -478,76 +550,66 @@ class ASCII_RenderSettings(bpy.types.PropertyGroup):
         default=(0.45, 0.30, 0.20, 1.0),
         min=0.0,
         max=1.0,
-        description='Midtone color (used in Custom 3-Tone palette)',
     )
     dither_dark_color: FloatVectorProperty(
         name='Dark Color',
         subtype='COLOR',
         size=4,
-        default=(0.012, 0.010, 0.008, 1.0),
+        default=(0.008, 0.007, 0.006, 1.0),
         min=0.0,
         max=1.0,
-        description='Shadow / ink color',
     )
     dither_levels: IntProperty(
         name='Color Steps',
         default=5,
         min=2,
         max=16,
-        description='Number of quantized tone levels per channel (2 = 8-color CGA, 5-6 = PS1 retro)',
     )
     dither_saturation: FloatProperty(
         name='Saturation',
-        default=1.10,
+        default=1.12,
         min=0.0,
         max=2.5,
         soft_max=2.0,
-        description='Color saturation before dithering',
     )
     dither_brightness: FloatProperty(
         name='Brightness',
-        default=1.10,
+        default=1.15,
         min=0.1,
         max=4.0,
         soft_max=2.5,
-        description='Color brightness multiplier before dithering',
     )
 
     # --- Dither Tone & Outlines ---
     dither_exposure: FloatProperty(
         name='Exposure',
-        default=0.0,
+        default=0.10,
         min=-6.0,
         max=6.0,
         soft_min=-3.0,
         soft_max=3.0,
-        description='Exposure adjustment in stops before dithering',
     )
     dither_contrast: FloatProperty(
         name='Contrast',
-        default=1.10,
+        default=1.15,
         min=0.1,
         max=4.0,
         soft_max=2.5,
-        description='Tonal contrast before dithering',
     )
     dither_gamma: FloatProperty(
         name='Gamma',
-        default=1.0,
+        default=1.05,
         min=0.2,
         max=4.0,
         soft_max=2.5,
-        description='Midtone gamma curve before dithering',
     )
     dither_invert: BoolProperty(
         name='Invert Tone',
         default=False,
-        description='Invert light and dark tones before dithering',
     )
     dither_outlines: BoolProperty(
-        name='Ink Outlines',
+        name='Outlines',
         default=True,
-        description='Overlay crisp 3D geometry & luminance silhouettes over the dithered image',
         update=_refresh_passes,
     )
     dither_edge_sensitivity: FloatProperty(
@@ -556,25 +618,22 @@ class ASCII_RenderSettings(bpy.types.PropertyGroup):
         min=0.05,
         max=1.5,
         soft_max=1.0,
-        description='Outline detection sensitivity',
     )
     dither_geo_edges: FloatProperty(
-        name='Geometry Edges',
-        default=0.85,
+        name='3D Geometry Edges',
+        default=0.88,
         min=0.0,
         max=1.5,
         subtype='FACTOR',
-        description='Weight of 3D depth, normal creases, and object boundaries',
         update=_refresh_passes,
     )
     dither_outline_color: FloatVectorProperty(
         name='Outline Color',
         subtype='COLOR',
         size=4,
-        default=(0.012, 0.010, 0.008, 1.0),
+        default=(0.008, 0.007, 0.006, 1.0),
         min=0.0,
         max=1.0,
-        description='Color of the ink outlines in Dither mode',
     )
 
     # =========================================================================
@@ -586,7 +645,6 @@ class ASCII_RenderSettings(bpy.types.PropertyGroup):
         min=0.0,
         max=1.0,
         subtype='FACTOR',
-        description='Add phosphor bloom glow to bright glyphs or highlights (bypassed at 0)',
     )
     finish_scanlines: FloatProperty(
         name='Scanlines',
@@ -594,7 +652,6 @@ class ASCII_RenderSettings(bpy.types.PropertyGroup):
         min=0.0,
         max=1.0,
         subtype='FACTOR',
-        description='Subtle horizontal CRT scanline texture',
     )
     finish_vignette: FloatProperty(
         name='Vignette',
@@ -602,7 +659,6 @@ class ASCII_RenderSettings(bpy.types.PropertyGroup):
         min=0.0,
         max=1.0,
         subtype='FACTOR',
-        description='Subtle cinematic edge darkening',
     )
 
     # =========================================================================
@@ -610,26 +666,19 @@ class ASCII_RenderSettings(bpy.types.PropertyGroup):
     # =========================================================================
     world_mode: EnumProperty(
         name='World Background',
-        default='EFFECT',
+        default=2,  # SOLID (clean background behind objects by default — no grey sky clutter!)
         options=set(),
-        items=[
-            ('EFFECT', 'Stylized', 'Apply the effect to the world background too', 0),
-            ('ORIGINAL', 'Original World', 'Keep the original world sky or compositor background', 1),
-            ('SOLID', 'Solid Color', 'Replace the world with the solid background color', 2),
-            ('TRANSPARENT', 'Transparent', 'Remove the world background cleanly', 3),
-        ],
+        items=i18n.make_enum_callback('world_mode', _SPEC_WORLD),
         update=_refresh_passes,
     )
     clean_silhouette: BoolProperty(
         name='Clean Silhouette Edge',
         default=True,
-        description='Remove original shaded antialiasing fringe around masked stylized objects',
     )
     mask_view_layer: StringProperty(
         name='Pass View Layer',
         default='',
         options=set(),
-        description='View layer supplying Depth, Normal, and Object Mask passes (empty = active Render Layers)',
         update=_refresh_passes,
     )
 

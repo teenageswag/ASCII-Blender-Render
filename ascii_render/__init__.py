@@ -3,7 +3,7 @@
 bl_info = {
     'name': 'ASCII & Dither Render',
     'author': 'ASCII Render contributors',
-    'version': (2, 0, 0),
+    'version': (2, 1, 0),
     'blender': (5, 2, 0),
     'location': 'Render Properties > ASCII & Dither Render; 3D View > Sidebar > ASCII',
     'description': 'Stylized ASCII typography and Dither compositing with live viewport preview',
@@ -21,7 +21,7 @@ if 'coverage' in locals():
     coverage.unregister_handlers()
     if 'viewport' in locals():
         viewport.unregister_handlers()
-    for _name in ('fonts', 'outlines', 'dither', 'ascii_engine', 'compositor',
+    for _name in ('i18n', 'fonts', 'outlines', 'dither', 'ascii_engine', 'compositor',
                   'coverage', 'viewport', 'properties', 'operators', 'ui'):
         importlib.reload(importlib.import_module(f'.{_name}', __name__))
 

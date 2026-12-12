@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "ascii_render"
-version = "2.0.0"
+version = "2.1.0"
 name = "ASCII & Dither Render"
 tagline = "Stylized ASCII typography and Dither compositing for Blender"
 maintainer = "ASCII Render contributors"

@@ -20,7 +20,7 @@ Stylized **ASCII typography** and **Dither** rendering for Blender, running nati
 
 ## Install
 
-1. Build or download **dist/ascii_render-2.0.0.zip** (keep it zipped).
+1. Build or download **dist/ascii_render-2.1.0.zip** (keep it zipped).
 2. In Blender: **Edit → Preferences → Add-ons → ▼ → Install from Disk…**
 3. Select the ZIP and enable **ASCII & Dither Render**.
 4. Open **N → ASCII** in the 3D Viewport (or **Render Properties → ASCII & Dither Render**) and click **Add ASCII & Dither Render**.
@@ -51,6 +51,6 @@ Stylized **ASCII typography** and **Dither** rendering for Blender, running nati
 
 ~~~sh
 python tools/build.py
-blender --background --factory-startup --command extension validate dist/ascii_render-2.0.0.zip
+blender --background --factory-startup --command extension validate dist/ascii_render-2.1.0.zip
 blender --background --factory-startup --python-exit-code 1 --python tests/test_v2_suite.py
 ~~~

@@ -246,19 +246,27 @@ def build_ascii(g, inputs, original, dimensions, uv, ramp):
                      color=True, label='ASCII background')
     scene_ink = _adjust_scene_color(g, color_sample, inputs['Saturation'], inputs['Color Brightness'], 0.35)
 
-    # Contour highlight boost (makes structural outlines subtly pop!)
+    # Contour highlight boost + shadow-face legibility lift so dark silhouettes never vanish!
     c_boost = g.math('ADD', 1.0, g.math('MULTIPLY', is_contour, inputs['Outline Boost']))
-    def _boost_and_fade(ink_col, label):
+    def _boost_and_fade(ink_col, label, lift_dark_contours=False):
         boosted = g.node('ShaderNodeVectorMath', label + ' boost')
         boosted.operation = 'SCALE'
         g.put(boosted.inputs[0], ink_col)
         g.put(boosted.inputs['Scale'], c_boost)
+        col = boosted.outputs['Vector']
+        if lift_dark_contours:
+            # Ensure outlines on deeply shadowed object faces remain crisp & readable
+            lum_c = g.luminance(col, label + ' contour lum')
+            dark_edge = g.math('MULTIPLY', is_contour,
+                               g.math('SUBTRACT', 1.0, _smoothstep(g, lum_c, 0.03, 0.22, label + ' dark edge')))
+            col = g.mix(g.math('MULTIPLY', dark_edge, 0.65), col, (0.38, 0.42, 0.48, 1.0),
+                        color=True, label=label + ' contour lift')
         # Depth aerial perspective fade toward background
         fade = g.mix(inputs['Depth Fade'], 1.0, near)
-        return g.mix(fade, bg_color, boosted.outputs['Vector'], color=True, label=label + ' fade')
+        return g.mix(fade, bg_color, col, color=True, label=label + ' fade')
 
     # Mode 0: Scene Color (+ optional subtle Cell Background Tint, HDR-clamped so speculars stay crisp!)
-    ink_scene = _boost_and_fade(scene_ink, 'Scene ink')
+    ink_scene = _boost_and_fade(scene_ink, 'Scene ink', lift_dark_contours=True)
     sc_split = g.node('CompositorNodeSeparateColor', 'Cell BG clamp split')
     g.put(sc_split.inputs[0], scene_ink)
     sc_clamp = g.node('CompositorNodeCombineColor', 'Cell BG clamped')
@@ -289,7 +297,7 @@ def build_ascii(g, inputs, original, dimensions, uv, ramp):
     g.put(term_bg_node.inputs[0], sc_clamp.outputs[0])
     g.put(term_bg_node.inputs['Scale'], g.math('SUBTRACT', 1.0, inputs['Terminal BG Dark'], clamp=True))
     term_bg = g.mix(inputs['Transparent'], term_bg_node.outputs['Vector'], (0.0, 0.0, 0.0, 1.0), color=True)
-    ink_term = _boost_and_fade(scene_ink, 'Terminal ink')
+    ink_term = _boost_and_fade(scene_ink, 'Terminal ink', lift_dark_contours=True)
     out_term = g.mix(glyph_mask, term_bg, ink_term, color=True, label='Mode Full Terminal')
 
     # Mode 4: Original Fill (raw 3D shading shining directly through crisp SDF glyph cutouts!)
@@ -297,7 +305,7 @@ def build_ascii(g, inputs, original, dimensions, uv, ramp):
     orig_scaled.operation = 'SCALE'
     g.put(orig_scaled.inputs[0], original)
     g.put(orig_scaled.inputs['Scale'], inputs['Color Brightness'])
-    ink_orig = _boost_and_fade(orig_scaled.outputs['Vector'], 'Original fill ink')
+    ink_orig = _boost_and_fade(orig_scaled.outputs['Vector'], 'Original fill ink', lift_dark_contours=True)
     out_orig = g.mix(glyph_mask, bg_color, ink_orig, color=True, label='Mode Original Fill')
 
     ascii_art = _index_switch(
