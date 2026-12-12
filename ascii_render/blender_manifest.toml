@@ -1,8 +1,8 @@
 schema_version = "1.0.0"
 id = "ascii_render"
-version = "1.2.1"
-name = "ASCII Render"
-tagline = "Turn renders and live previews into configurable ASCII art"
+version = "2.0.0"
+name = "ASCII & Dither Render"
+tagline = "Stylized ASCII typography and Dither compositing for Blender"
 maintainer = "ASCII Render contributors"
 type = "add-on"
 tags = ["Render", "Compositing"]

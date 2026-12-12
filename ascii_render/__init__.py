@@ -1,20 +1,18 @@
-"""ASCII Render for Blender 5.2 LTS."""
+"""ASCII & Dither Render 2.0 for Blender 5.2+."""
 
 bl_info = {
-    'name': 'ASCII Render',
+    'name': 'ASCII & Dither Render',
     'author': 'ASCII Render contributors',
-    'version': (1, 2, 1),
+    'version': (2, 0, 0),
     'blender': (5, 2, 0),
-    'location': 'Render Properties > ASCII Render; 3D View > Sidebar > ASCII',
-    'description': 'Live ASCII compositing, still renders and animation',
+    'location': 'Render Properties > ASCII & Dither Render; 3D View > Sidebar > ASCII',
+    'description': 'Stylized ASCII typography and Dither compositing with live viewport preview',
     'category': 'Render',
 }
 
 import bpy
 from bpy.props import BoolProperty, PointerProperty
 
-# Blender reloads the package entry point on update but can keep its submodules
-# cached. Stop the previous handlers before replacing their Python definitions.
 if 'coverage' in locals():
     import importlib
     if ('_initialize_scenes' in locals()
@@ -23,7 +21,8 @@ if 'coverage' in locals():
     coverage.unregister_handlers()
     if 'viewport' in locals():
         viewport.unregister_handlers()
-    for _name in ('glyphs', 'smart', 'compositor', 'coverage', 'viewport', 'properties', 'operators', 'ui'):
+    for _name in ('fonts', 'outlines', 'dither', 'ascii_engine', 'compositor',
+                  'coverage', 'viewport', 'properties', 'operators', 'ui'):
         importlib.reload(importlib.import_module(f'.{_name}', __name__))
 
 from . import compositor, coverage, operators, properties, ui, viewport
@@ -32,8 +31,6 @@ CLASSES = properties.CLASSES + operators.CLASSES + ui.CLASSES
 
 
 def _registered_class(cls):
-    # Cached/reimported Python classes may differ from the object actually
-    # registered in Blender. PropertyGroups are not exposed via bpy.types.
     for base in (bpy.types.PropertyGroup, bpy.types.Operator, bpy.types.Panel):
         if issubclass(cls, base):
             identifier = cls.__name__
@@ -59,17 +56,14 @@ def _unregister_existing(*, all_copies=False):
             if actual is not None and not _owns_class(actual):
                 raise RuntimeError(
                     f'{actual.__name__} belongs to {actual.__module__}; '
-                    'disable the conflicting add-on before enabling ASCII Render')
+                    'disable the conflicting add-on before enabling ASCII & Dither Render')
     elif not any(actual is not None and actual.__module__ == expected.__module__
                  for actual, expected in registered):
-        # A second package may have taken over the RNA classes. An old copy's
-        # disable must not tear down the active installation.
         return
     if bpy.app.timers.is_registered(_initialize_scenes):
         bpy.app.timers.unregister(_initialize_scenes)
     coverage.unregister_handlers(all_copies=all_copies)
     viewport.unregister_handlers(all_copies=all_copies)
-    # Freeze before deleting RNA properties so the native graph remains usable.
     for scene in getattr(bpy.data, 'scenes', ()):
         node = compositor.effect_node(scene)
         if node:
@@ -104,18 +98,19 @@ def register():
             bpy.utils.register_class(cls)
         bpy.types.Scene.ascii_render = PointerProperty(type=properties.ASCII_RenderSettings)
         bpy.types.Object.ascii_render_enabled = BoolProperty(
-            name='Use ASCII', description='Disable to keep this object in its original rendered style',
-            get=properties.object_ascii_get, set=properties.object_ascii_set, options=set())
+            name='Apply ASCII / Dither',
+            description='Disable to keep this object in its original rendered style',
+            get=properties.object_ascii_get,
+            set=properties.object_ascii_set,
+            options=set(),
+        )
         coverage.register_handlers()
         viewport.register_handlers()
         if hasattr(bpy.data, 'scenes'):
             _initialize_scenes()
         else:
-            # addon_utils.enable runs register() under RestrictBlend. Datablocks
-            # can only be migrated/restored once Blender leaves that scope.
             bpy.app.timers.register(_initialize_scenes, first_interval=0)
     except Exception:
-        # Blender does not automatically roll back classes from a failed enable.
         _unregister_existing()
         raise
 

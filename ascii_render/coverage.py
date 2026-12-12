@@ -1,7 +1,7 @@
-"""Object and world masks from one shader AOV, without material duplication."""
+"""Object/world masking and geometry pass management via one shader AOV."""
 
-import bpy
 import sys
+import bpy
 from bpy.app.handlers import persistent
 
 AOV_NAME = 'ASCII_RenderMask'
@@ -10,13 +10,32 @@ OWNED = 'ascii_render_mask_owned'
 DEFAULT_SLOT = '_ascii_render_default_slot'
 AOV_LAYERS = '_ascii_render_aov_layers'
 DIFFUSE_LAYERS = '_ascii_render_diffuse_layers'
+GEOMETRY_LAYERS = '_ascii_render_geometry_layers'
 _busy = False
 _pending = set()
 
 
 def needs_mask(scene):
-    return (scene.ascii_render.world_mode != 'ASCII'
-            or any(obj.get(EXCLUDE_KEY, 0) for obj in scene.objects))
+    s = scene.ascii_render
+    return s.world_mode != 'EFFECT' or any(obj.get(EXCLUDE_KEY, 0) for obj in scene.objects)
+
+
+def needs_geometry(scene):
+    s = scene.ascii_render
+    if s.effect_mode == 'DITHER':
+        return bool(s.dither_outlines and s.dither_geo_edges > 0.001)
+    return bool(
+        (s.ascii_outlines and s.ascii_geo_edges > 0.001)
+        or s.ascii_depth_fade > 0.001
+        or s.ascii_dynamic_size > 0.001
+    )
+
+
+def needs_diffuse(scene):
+    s = scene.ascii_render
+    return (s.effect_mode == 'ASCII'
+            and s.ascii_color_mode in {'SCENE', 'TERMINAL'}
+            and s.ascii_color_source == 'DIFFUSE')
 
 
 def _set(socket, value):
@@ -36,7 +55,14 @@ def _prepare_material(material):
     if material.library or material.node_tree is None:
         return
     tree = material.node_tree
-    if any(n.get(OWNED) and n.type == 'OUTPUT_AOV' for n in tree.nodes):
+    existing = next((n for n in tree.nodes if n.get(OWNED) and n.type == 'OUTPUT_AOV'), None)
+    if existing:
+        combine = existing.inputs['Color'].links[0].from_node if existing.inputs['Color'].is_linked else None
+        if combine and combine.bl_idname == 'ShaderNodeCombineXYZ' and not combine.inputs['Z'].is_linked:
+            identity = tree.nodes.new('ShaderNodeObjectInfo')
+            identity[OWNED] = True
+            identity.label = 'ASCII: visible surface identity'
+            tree.links.new(identity.outputs['Random'], combine.inputs['Z'])
         return
     attribute = tree.nodes.new('ShaderNodeAttribute')
     attribute.attribute_type = 'OBJECT'
@@ -48,15 +74,18 @@ def _prepare_material(material):
     output = tree.nodes.new('ShaderNodeOutputAOV')
     output.aov_name = AOV_NAME
     output.label = 'ASCII Render Mask'
-    for index, node in enumerate((attribute, combine, output)):
+    identity = tree.nodes.new('ShaderNodeObjectInfo')
+    identity.label = 'ASCII: visible surface identity'
+    for index, node in enumerate((attribute, combine, output, identity)):
         node[OWNED] = True
         node.location = (-600 + index * 220, -500)
     tree.links.new(attribute.outputs['Fac'], combine.inputs['X'])
+    tree.links.new(identity.outputs['Random'], combine.inputs['Z'])
     tree.links.new(combine.outputs[0], output.inputs['Color'])
 
 
 def sync_scene(scene):
-    """Prepare masks only for scenes that use object/world filtering."""
+    """Synchronize required render passes and AOV links for masking & outlines."""
     global _busy
     from . import compositor
     if _busy or not hasattr(scene, 'ascii_render'):
@@ -67,59 +96,78 @@ def sync_scene(scene):
     if effect.node_tree.get('ascii_schema', 0) < compositor.SCHEMA:
         compositor.upgrade(scene)
         effect = compositor.effect_node(scene)
+
     active = needs_mask(scene)
+    geo = needs_geometry(scene)
+    diffuse = needs_diffuse(scene)
     _set(effect.inputs['Use Object Mask'], float(active))
-    analysis = scene.ascii_render.match_mode == 'SMART'
-    diffuse = scene.ascii_render.color_source == 'DIFFUSE'
+
     if not diffuse and effect.inputs['Albedo'].is_linked:
         for link in list(effect.inputs['Albedo'].links):
             scene.compositing_node_group.links.remove(link)
-    if not (active or analysis or diffuse):
+
+    if not (active or geo or diffuse):
         return
+
     _busy = True
     try:
         owned_layers = dict(scene.get(AOV_LAYERS, {}))
         diffuse_layers = dict(scene.get(DIFFUSE_LAYERS, {}))
+        geometry_layers = {name: dict(values) for name, values in scene.get(GEOMETRY_LAYERS, {}).items()}
         passes_changed = False
+
         for layer in scene.view_layers:
+            if geo:
+                for prop in ('use_pass_z', 'use_pass_normal'):
+                    if not getattr(layer, prop):
+                        setattr(layer, prop, True)
+                        geometry_layers.setdefault(layer.name, {})[prop] = True
+                        passes_changed = True
             if diffuse and not layer.use_pass_diffuse_color:
                 layer.use_pass_diffuse_color = True
                 diffuse_layers[layer.name] = True
                 passes_changed = True
-            if not any(a.name == AOV_NAME for a in layer.aovs):
+            if (active or geo) and not any(a.name == AOV_NAME for a in layer.aovs):
                 entry = layer.aovs.add()
                 entry.name = AOV_NAME
                 entry.type = 'COLOR'
                 owned_layers[layer.name] = True
                 passes_changed = True
-            if layer.material_override:
+            if (active or geo) and layer.material_override:
                 _prepare_material(layer.material_override)
+
         if owned_layers != dict(scene.get(AOV_LAYERS, {})):
             scene[AOV_LAYERS] = owned_layers
         if diffuse_layers != dict(scene.get(DIFFUSE_LAYERS, {})):
             scene[DIFFUSE_LAYERS] = diffuse_layers
-        for obj in scene.objects:
-            data = obj.data
-            if data is None or not hasattr(data, 'materials'):
-                continue
-            if len(data.materials) == 0:
-                if data.library:
+        if geometry_layers != {name: dict(values) for name, values in scene.get(GEOMETRY_LAYERS, {}).items()}:
+            scene[GEOMETRY_LAYERS] = geometry_layers
+
+        if active or geo:
+            for obj in scene.objects:
+                data = obj.data
+                if data is None or not hasattr(data, 'materials'):
                     continue
-                data.materials.append(_default_material())
-                data[DEFAULT_SLOT] = True
-            for slot in obj.material_slots:
-                if slot.material is None:
-                    slot.material = _default_material()
-                _prepare_material(slot.material)
+                if len(data.materials) == 0:
+                    if data.library:
+                        continue
+                    data.materials.append(_default_material())
+                    data[DEFAULT_SLOT] = True
+                for slot in obj.material_slots:
+                    if slot.material is None:
+                        slot.material = _default_material()
+                    _prepare_material(slot.material)
+
         tree = scene.compositing_node_group
         source = next((n for n in tree.nodes if n.get(OWNED) == 'source'), None)
         if source is None:
             source = tree.nodes.new('CompositorNodeRLayers')
             source[OWNED] = 'source'
-            source.label = 'ASCII: object / world mask'
+            source.label = 'ASCII: Passes & Mask'
             source.scene = scene
             source.location = (effect.location.x - 240, effect.location.y - 420)
             passes_changed = True
+
         requested = scene.ascii_render.mask_view_layer
         if requested not in scene.view_layers:
             main = next((n for n in tree.nodes if n.type == 'R_LAYERS'
@@ -130,6 +178,7 @@ def sync_scene(scene):
             passes_changed = True
         if passes_changed:
             source.update()
+
         output = source.outputs.get(AOV_NAME)
         if output is not None:
             target = effect.inputs['Object Mask']
@@ -140,6 +189,13 @@ def sync_scene(scene):
             output = source.outputs['Diffuse Color']
             if not target.is_linked or target.links[0].from_socket != output:
                 tree.links.new(output, target)
+        if geo:
+            for name in ('Depth', 'Normal'):
+                output = source.outputs.get(name)
+                if output is not None:
+                    target = effect.inputs[name]
+                    if not target.is_linked or target.links[0].from_socket != output:
+                        tree.links.new(output, target)
     finally:
         _busy = False
 
@@ -147,8 +203,8 @@ def sync_scene(scene):
 def cleanup_unused():
     """Remove owned shader nodes and empty-slot substitutes after the last use."""
     from .compositor import effect_node
-    if any(effect_node(scene) and (needs_mask(scene) or scene.ascii_render.match_mode == 'SMART'
-                                 or scene.ascii_render.color_source == 'DIFFUSE') for scene in bpy.data.scenes):
+    if any(effect_node(scene) and (needs_mask(scene) or needs_geometry(scene) or needs_diffuse(scene))
+           for scene in bpy.data.scenes):
         return
     for material in bpy.data.materials:
         if material.library or not material.node_tree:
@@ -171,16 +227,17 @@ def cleanup_unused():
                 slot.material = None
     for scene in bpy.data.scenes:
         for layer in scene.view_layers:
+            for prop in scene.get(GEOMETRY_LAYERS, {}).get(layer.name, {}):
+                setattr(layer, prop, False)
             if scene.get(DIFFUSE_LAYERS, {}).get(layer.name):
                 layer.use_pass_diffuse_color = False
             if scene.get(AOV_LAYERS, {}).get(layer.name):
                 entry = next((a for a in layer.aovs if a.name == AOV_NAME), None)
                 if entry:
                     layer.aovs.remove(entry)
-        if AOV_LAYERS in scene:
-            del scene[AOV_LAYERS]
-        if DIFFUSE_LAYERS in scene:
-            del scene[DIFFUSE_LAYERS]
+        for key in (AOV_LAYERS, DIFFUSE_LAYERS, GEOMETRY_LAYERS):
+            if key in scene:
+                del scene[key]
     for material in list(bpy.data.materials):
         if material.get(OWNED) == 'default' and material.users == 0:
             bpy.data.materials.remove(material)
@@ -209,13 +266,10 @@ def _flush():
 
 @persistent
 def depsgraph_update(scene, depsgraph):
-    # Material assignments and newly created objects need an AOV too. UI updates
-    # are deferred outside the dependency graph evaluation; rendering uses the
-    # synchronous render_pre hook above.
     if _busy or bpy.app.background or not hasattr(scene, 'ascii_render'):
         return
     from .compositor import effect_node
-    if not effect_node(scene) or not (needs_mask(scene) or scene.ascii_render.match_mode == 'SMART'):
+    if not effect_node(scene) or not (needs_mask(scene) or needs_geometry(scene)):
         return
     if any(isinstance(update.id, (bpy.types.Object, bpy.types.Material,
                                  bpy.types.Mesh, bpy.types.Collection)) for update in depsgraph.updates):

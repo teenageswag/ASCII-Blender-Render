@@ -25,7 +25,7 @@ existing.inputs['Exposure'].default_value = 0.75
 existing.inputs['Exposure'].driver_add('default_value').driver.expression = '0.75'
 original_nodes = set(tree.nodes)
 node = compositor.install(scene)
-assert len(tree.nodes) == len(original_nodes) + 1
+assert len(tree.nodes) == len(original_nodes) + 2  # Effect and geometry-pass source.
 assert node.inputs['Image'].links[0].from_node == existing
 assert viewer.inputs[0].links[0].from_node == node
 assert output.inputs[0].links[0].from_node == node

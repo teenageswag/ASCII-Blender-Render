@@ -65,6 +65,7 @@ for location, energy, size in (((-3, -4, 6), 1300, 3), ((3, 2, 5), 650, 3)):
 scene.world.color = (0.015, 0.015, 0.015)
 node = compositor.install(scene)
 settings = scene.ascii_render
+settings.match_mode = 'CLASSIC'  # Explicit compatibility baseline; new scenes use Surface.
 settings.columns = 64
 settings.color_mode = 'COLOR'
 settings.color_gain = 1.5

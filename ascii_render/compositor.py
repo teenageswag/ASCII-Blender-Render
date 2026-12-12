@@ -1,50 +1,105 @@
-"""Native compositor graph, evaluated identically by CPU and GPU compositors."""
+"""Native Blender 5.2+ compositor graph for ASCII & Dither effects.
+
+Evaluated identically by CPU and GPU compositors with zero per-frame Python hooks.
+Static lazy evaluation skips inactive effect branches and disabled post-glow.
+"""
+
+import math
 
 import bpy
 
-from .glyphs import atlas_for, character_ramp
-from . import smart
+from . import ascii_engine, dither, fonts, outlines
 
 OWNER = 'ascii_render_owned'
-SCHEMA = 7
+SCHEMA = 10
 
-# All changing numbers are group inputs driven from the owning Scene. This keeps
-# animation in Blender's dependency graph; there are no per-frame Python hooks.
+# Group inputs driven from Scene.ascii_render.
+# Tuple format: (Socket Name, Socket Type, Property Name, Driver Expression)
 CONTROLS = (
-    ('Columns', 'NodeSocketFloat', 'columns', 'value'),
-    ('Cell Aspect', 'NodeSocketFloat', 'cell_aspect', 'value'),
-    ('Glyph Scale', 'NodeSocketFloat', 'glyph_scale', 'value'),
-    ('Exposure', 'NodeSocketFloat', 'exposure', 'value'),
-    ('Contrast', 'NodeSocketFloat', 'contrast', 'value'),
-    ('Gamma', 'NodeSocketFloat', 'gamma', 'value'),
-    ('Invert', 'NodeSocketFloat', 'invert', 'value'),
-    ('Color Mode', 'NodeSocketFloat', 'color_mode', 'value'),
-    ('Color Gain', 'NodeSocketFloat', 'color_gain', 'value'),
-    ('Foreground', 'NodeSocketColor', 'foreground', 'value'),
-    ('Background', 'NodeSocketColor', 'background', 'value'),
-    ('Contours', 'NodeSocketFloat', 'contours', 'value'),
-    ('Edge Threshold', 'NodeSocketFloat', 'edge_threshold', 'value'),
-    ('Transparent', 'NodeSocketFloat', 'transparent_background', 'value'),
-    ('Strength', 'NodeSocketFloat', 'strength', 'value'),
+    # Core & Effect Mode
     ('Enabled', 'NodeSocketFloat', 'enabled', 'value'),
+    ('Strength', 'NodeSocketFloat', 'strength', 'value'),
+    ('Is Dither', 'NodeSocketBool', 'effect_mode', 'value == 1'),
+
+    # ASCII Grid & Typography
+    ('Grid Mode', 'NodeSocketFloat', 'ascii_grid_mode', 'value'),
+    ('Columns', 'NodeSocketFloat', 'ascii_columns', 'value'),
+    ('Cell Pixels', 'NodeSocketFloat', 'ascii_cell_pixels', 'value'),
+    ('Cell Aspect', 'NodeSocketFloat', 'ascii_cell_aspect', 'value'),
+    ('Font Style', 'NodeSocketBool', 'ascii_font_style', 'value == 1'),
+    ('Glyph Scale', 'NodeSocketFloat', 'ascii_glyph_scale', 'value'),
+    ('Stroke Weight', 'NodeSocketFloat', 'ascii_stroke_weight', 'value'),
+    ('Dynamic Size', 'NodeSocketFloat', 'ascii_dynamic_size', 'value'),
+
+    # ASCII Color
+    ('Color Mode', 'NodeSocketInt', 'ascii_color_mode', 'int(value)'),
+    ('Foreground', 'NodeSocketColor', 'ascii_foreground', 'value'),
+    ('Foreground Shadow', 'NodeSocketColor', 'ascii_foreground_shadow', 'value'),
+    ('Background', 'NodeSocketColor', 'ascii_background', 'value'),
+    ('Color Brightness', 'NodeSocketFloat', 'ascii_color_brightness', 'value'),
+    ('Saturation', 'NodeSocketFloat', 'ascii_saturation', 'value'),
+    ('Cell BG Tint', 'NodeSocketFloat', 'ascii_cell_bg_tint', 'value'),
+    ('Terminal BG Dark', 'NodeSocketFloat', 'ascii_terminal_bg_dark', 'value'),
+    ('Transparent', 'NodeSocketFloat', 'transparent_background', 'value'),
+
+    # ASCII Tone, Depth & Outlines
+    ('Exposure', 'NodeSocketFloat', 'ascii_exposure', 'value'),
+    ('Contrast', 'NodeSocketFloat', 'ascii_contrast', 'value'),
+    ('Gamma', 'NodeSocketFloat', 'ascii_gamma', 'value'),
+    ('Invert', 'NodeSocketFloat', 'ascii_invert', 'value'),
+    ('Shadow Cutoff', 'NodeSocketFloat', 'ascii_shadow_cutoff', 'value'),
+    ('Tone Dither', 'NodeSocketFloat', 'ascii_tone_dither', 'value'),
+    ('Detail Boost', 'NodeSocketFloat', 'ascii_detail', 'value'),
+    ('Depth Fade', 'NodeSocketFloat', 'ascii_depth_fade', 'value'),
+    ('Depth Range', 'NodeSocketFloat', 'ascii_depth_range', 'value'),
+    ('Outlines', 'NodeSocketFloat', 'ascii_outlines', 'value'),
+    ('Edge Sensitivity', 'NodeSocketFloat', 'ascii_edge_sensitivity', 'value'),
+    ('Geometry Edges', 'NodeSocketFloat', 'ascii_geo_edges', 'value'),
+    ('Outline Boost', 'NodeSocketFloat', 'ascii_outline_boost', 'value'),
+
+    # Dither Pattern & Grid
+    ('Dither Pattern', 'NodeSocketInt', 'dither_pattern', 'int(value)'),
+    ('Dither Res Mode', 'NodeSocketFloat', 'dither_res_mode', 'value'),
+    ('Dither Pixel Size', 'NodeSocketFloat', 'dither_pixel_size', 'value'),
+    ('Dither Target Width', 'NodeSocketFloat', 'dither_target_width', 'value'),
+    ('Dither Spread', 'NodeSocketFloat', 'dither_spread', 'value'),
+    ('Dither Angle', 'NodeSocketFloat', 'dither_angle', 'value'),
+
+    # Dither Color & Palette
+    ('Dither Color Mode', 'NodeSocketInt', 'dither_color_mode', 'int(value)'),
+    ('Dither Palette', 'NodeSocketFloat', 'dither_palette', 'value'),
+    ('Dither Light', 'NodeSocketColor', 'dither_light_color', 'value'),
+    ('Dither Mid', 'NodeSocketColor', 'dither_mid_color', 'value'),
+    ('Dither Dark', 'NodeSocketColor', 'dither_dark_color', 'value'),
+    ('Dither Levels', 'NodeSocketFloat', 'dither_levels', 'value'),
+    ('Dither Saturation', 'NodeSocketFloat', 'dither_saturation', 'value'),
+    ('Dither Brightness', 'NodeSocketFloat', 'dither_brightness', 'value'),
+
+    # Dither Tone & Outlines
+    ('Dither Exposure', 'NodeSocketFloat', 'dither_exposure', 'value'),
+    ('Dither Contrast', 'NodeSocketFloat', 'dither_contrast', 'value'),
+    ('Dither Gamma', 'NodeSocketFloat', 'dither_gamma', 'value'),
+    ('Dither Invert', 'NodeSocketFloat', 'dither_invert', 'value'),
+    ('Dither Outlines', 'NodeSocketFloat', 'dither_outlines', 'value'),
+    ('Dither Edge Sensitivity', 'NodeSocketFloat', 'dither_edge_sensitivity', 'value'),
+    ('Dither Geometry Edges', 'NodeSocketFloat', 'dither_geo_edges', 'value'),
+    ('Dither Outline Color', 'NodeSocketColor', 'dither_outline_color', 'value'),
+
+    # Shared Finish Polish
+    ('Use Glow', 'NodeSocketBool', 'finish_glow', 'value > 0.001'),
+    ('Finish Glow', 'NodeSocketFloat', 'finish_glow', 'value'),
+    ('Finish Scanlines', 'NodeSocketFloat', 'finish_scanlines', 'value'),
+    ('Finish Vignette', 'NodeSocketFloat', 'finish_vignette', 'value'),
+
+    # Shared Scene Masking
     ('World Mode', 'NodeSocketFloat', 'world_mode', 'value'),
-    ('Match Mode', 'NodeSocketBool', 'match_mode', 'value'),
-    ('Adaptive Strength', 'NodeSocketFloat', 'adaptive_strength', 'value'),
-    ('Adaptive Floor', 'NodeSocketFloat', 'adaptive_floor', 'value'),
-    ('Shape Strength', 'NodeSocketFloat', 'shape_strength', 'value'),
-    ('Min Scale', 'NodeSocketFloat', 'min_scale', 'value'),
-    ('Max Scale', 'NodeSocketFloat', 'max_scale', 'value'),
-    ('Scale Strength', 'NodeSocketFloat', 'scale_strength', 'value'),
-    ('Saturation', 'NodeSocketFloat', 'saturation', 'value'),
-    ('Minimum Contrast', 'NodeSocketFloat', 'min_contrast', 'value'),
-    ('Remove Original Edge', 'NodeSocketFloat', 'remove_original_edge', 'value'),
-    ('Edge Coverage Threshold', 'NodeSocketFloat', 'edge_mask_threshold', 'value'),
-    ('Grid Mode', 'NodeSocketFloat', 'grid_mode', 'value'),
-    ('Cell Pixels', 'NodeSocketFloat', 'cell_pixels', 'value'),
+    ('Clean Silhouette', 'NodeSocketFloat', 'clean_silhouette', 'value'),
 )
 
 
 class Graph:
+    """Ergonomic builder for Blender 5.2+ CompositorNodeTree graphs."""
+
     def __init__(self, tree):
         self.tree = tree
         self.count = 0
@@ -53,7 +108,7 @@ class Graph:
         node = self.tree.nodes.new(kind)
         node.label = label
         node.name = label
-        node.location = ((self.count % 10) * 200, -(self.count // 10) * 190)
+        node.location = ((self.count % 12) * 200, -(self.count // 12) * 190)
         self.count += 1
         return node
 
@@ -72,7 +127,7 @@ class Graph:
             self.put(node.inputs[1], b)
         return node.outputs[0]
 
-    def xyz(self, x, y, z=1.0, label='UV coordinates'):
+    def xyz(self, x, y, z=1.0, label='Combine XYZ'):
         node = self.node('ShaderNodeCombineXYZ', label)
         for socket, value in zip(node.inputs, (x, y, z)):
             self.put(socket, value)
@@ -102,8 +157,6 @@ class Graph:
         return node.outputs[0]
 
     def switch(self, condition, off, on, label, color=False):
-        # 5.2 static lazy evaluation requires a BOOLEAN Group Input connected
-        # directly to the modern Switch. Float-to-bool conversion defeats it.
         node = self.node('GeometryNodeSwitch', label)
         node.input_type = 'RGBA' if color else 'FLOAT'
         self.put(node.inputs['Switch'], condition)
@@ -117,162 +170,139 @@ class Graph:
         return node.outputs[0]
 
 
+def _apply_finish(g, inputs, image, dimensions, uv):
+    """Apply optional Bloom Glow, subtle CRT Scanlines, and cinematic Vignette."""
+    # 1. Phosphor Bloom Glow (statically bypassed when Finish Glow == 0)
+    glare = g.node('CompositorNodeGlare', 'Finish Bloom')
+    glare.inputs['Type'].default_value = 'Bloom'
+    glare.inputs['Quality'].default_value = 'Medium'
+    glare.inputs['Threshold'].default_value = 0.42
+    glare.inputs['Smoothness'].default_value = 0.25
+    glare.inputs['Size'].default_value = 0.55
+    g.put(glare.inputs['Image'], image)
+    g.put(glare.inputs['Strength'], g.math('MULTIPLY', inputs['Finish Glow'], 0.85))
+    glowed = g.switch(inputs['Use Glow'], image, glare.outputs['Image'], 'Finish glow switch', color=True)
+
+    # Preserve original alpha after Glare
+    src_a = g.node('CompositorNodeSeparateColor', 'Finish alpha preserve')
+    g.put(src_a.inputs[0], image)
+
+    # 2. Crisp horizontal Scanlines (pure pixel-Y cosine modulation)
+    py = g.math('MULTIPLY', uv[1], dimensions[1])
+    wave = g.math('MULTIPLY', g.math('SUBTRACT', 1.0, g.math('COSINE', g.math('MULTIPLY', py, math.pi))), 0.5)
+    scan_mult = g.math('SUBTRACT', 1.0, g.math('MULTIPLY', inputs['Finish Scanlines'], g.math('MULTIPLY', wave, 0.30)))
+
+    # 3. Cinematic Radial Vignette
+    dx = g.math('MULTIPLY', g.math('SUBTRACT', uv[0], 0.5), 2.0)
+    dy = g.math('MULTIPLY', g.math('SUBTRACT', uv[1], 0.5), 2.0)
+    r = g.math('SQRT', g.math('ADD', g.math('MULTIPLY', dx, dx), g.math('MULTIPLY', dy, dy)))
+    vig_mr = g.node('ShaderNodeMapRange', 'Vignette curve')
+    vig_mr.interpolation_type = 'SMOOTHSTEP'
+    vig_mr.clamp = True
+    g.put(vig_mr.inputs['Value'], r)
+    g.put(vig_mr.inputs['From Min'], 0.42)
+    g.put(vig_mr.inputs['From Max'], 1.25)
+    g.put(vig_mr.inputs['To Min'], 0.0)
+    g.put(vig_mr.inputs['To Max'], 1.0)
+    vig_mult = g.math('SUBTRACT', 1.0, g.math('MULTIPLY', inputs['Finish Vignette'],
+                                             g.math('MULTIPLY', vig_mr.outputs['Result'], 0.62)))
+
+    total_mult = g.math('MULTIPLY', scan_mult, vig_mult)
+    scaled = g.node('ShaderNodeVectorMath', 'Finish scale')
+    scaled.operation = 'SCALE'
+    g.put(scaled.inputs[0], glowed)
+    g.put(scaled.inputs['Scale'], total_mult)
+
+    out = g.node('CompositorNodeSetAlpha', 'Finish output alpha')
+    out.inputs['Type'].default_value = 'Replace Alpha'
+    g.put(out.inputs['Image'], scaled.outputs['Vector'])
+    g.put(out.inputs['Alpha'], src_a.outputs['Alpha'])
+    return out.outputs[0]
+
+
 def build_effect(settings):
+    """Build the complete ASCII & Dither CompositorNodeTree group."""
     tree = bpy.data.node_groups.new('ASCII Render • Effect', 'CompositorNodeTree')
     tree[OWNER] = True
     tree['ascii_schema'] = SCHEMA
+
     tree.interface.new_socket(name='Image', in_out='INPUT', socket_type='NodeSocketColor')
     for name, socket_type, _, _ in CONTROLS:
         tree.interface.new_socket(name=name, in_out='INPUT', socket_type=socket_type)
     tree.interface.new_socket(name='Object Mask', in_out='INPUT', socket_type='NodeSocketColor')
     tree.interface.new_socket(name='Use Object Mask', in_out='INPUT', socket_type='NodeSocketFloat')
     tree.interface.new_socket(name='Albedo', in_out='INPUT', socket_type='NodeSocketColor')
+    tree.interface.new_socket(name='Depth', in_out='INPUT', socket_type='NodeSocketFloat')
+    tree.interface.new_socket(name='Normal', in_out='INPUT', socket_type='NodeSocketVector')
     tree.interface.new_socket(name='Image', in_out='OUTPUT', socket_type='NodeSocketColor')
+
     g = Graph(tree)
     inputs = g.node('NodeGroupInput', 'Settings').outputs
     original = inputs['Image']
+
     info = g.node('CompositorNodeImageInfo', 'Image size')
     g.put(info.inputs[0], original)
     dimensions = g.separate(info.outputs['Dimensions'], 'Image dimensions')
+
     coords = g.node('CompositorNodeImageCoordinates', 'Image coordinates')
     g.put(coords.inputs[0], original)
     uv = g.separate(coords.outputs['Normalized'], 'Normalized coordinates')
-    columns = g.mix(inputs['Grid Mode'], inputs['Columns'],
-                    g.math('DIVIDE', dimensions[0], inputs['Cell Pixels']))
-    columns = g.math('MAXIMUM', g.switch(inputs['Match Mode'], columns,
-        g.math('MINIMUM', columns, g.math('DIVIDE', dimensions[0], 8)), 'Smart minimum cell size'), 1,
-        label='Effective columns')
-    rows = g.math('MAXIMUM', g.math('ROUND', g.math('DIVIDE',
-        g.math('MULTIPLY', columns, g.math('DIVIDE', dimensions[1], dimensions[0])), inputs['Cell Aspect'])), 1)
-    gx, gy = g.math('MULTIPLY', uv[0], columns), g.math('MULTIPLY', uv[1], rows)
-    center_u = g.math('DIVIDE', g.math('ADD', g.math('FLOOR', gx), 0.5), columns)
-    center_v = g.math('DIVIDE', g.math('ADD', g.math('FLOOR', gy), 0.5), rows)
-    local_u, local_v = g.math('FRACT', gx), g.math('FRACT', gy)
 
-    # Average over most of a cell before sampling. This reduces sparkle on fine
-    # textures in animation while keeping the spatial grid stable.
-    blur = g.node('CompositorNodeBlur', 'Cell averaging')
-    blur.inputs['Type'].default_value = 'Gaussian'
-    g.put(blur.inputs['Image'], original)
-    g.put(blur.inputs['Size'], g.xyz(
-        g.math('MULTIPLY', g.math('DIVIDE', dimensions[0], columns), 0.45),
-        g.math('MULTIPLY', g.math('DIVIDE', dimensions[1], rows), 0.45), 0, 'Cell averaging radius'))
-    sampled = g.sample(blur.outputs[0], center_u, center_v, 'Cell color')
-    lum = g.luminance(sampled, 'Cell luminance')
-    exposed = g.math('MULTIPLY', lum, g.math('POWER', 2, inputs['Exposure']))
-    perceptual = g.math('POWER', g.math('MAXIMUM', exposed, 0), 1 / 2.2)
-    contrast = g.math('ADD', g.math('MULTIPLY', g.math('SUBTRACT', perceptual, 0.5), inputs['Contrast']), 0.5, clamp=True)
-    tone = g.math('POWER', contrast, g.math('DIVIDE', 1, inputs['Gamma']), clamp=True)
-    tone = g.mix(inputs['Invert'], tone, g.math('SUBTRACT', 1, tone), label='Invert density')
-    ramp = character_ramp(settings)
-    index = g.math('MINIMUM', g.math('FLOOR', g.math('MULTIPLY', tone, len(ramp), label='Fill glyph index')), len(ramp) - 1, label='Last fill index')
-    atlas_image = atlas_for(ramp)
-    smart_tone, pattern, smart_dx, smart_dy = smart.analyze(
-        g, inputs, original, dimensions, columns, rows, center_u, center_v)
-    smart_index = smart.match(g, inputs, smart_tone, pattern, ramp, atlas_image)
-    index = g.switch(inputs['Match Mode'], index, smart_index, 'Classic or Smart matching')
+    # --- Branch 0: Rebuilt ASCII Engine ---
+    ramp = fonts.character_ramp(settings)
+    ascii_out = ascii_engine.build_ascii(g, inputs, original, dimensions, (uv[0], uv[1]), ramp)
 
-    # Central differences at cell boundaries give a gradient shared by the whole
-    # cell. Its perpendicular selects -, |, / or \\ as the contour tangent.
-    du, dv = g.math('DIVIDE', 0.5, columns), g.math('DIVIDE', 0.5, rows)
-    neighbors = []
-    for label, u, v in (
-        ('Left', g.math('SUBTRACT', center_u, du), center_v),
-        ('Right', g.math('ADD', center_u, du), center_v),
-        ('Down', center_u, g.math('SUBTRACT', center_v, dv)),
-        ('Up', center_u, g.math('ADD', center_v, dv)),
-    ):
-        value = g.luminance(g.sample(blur.outputs[0], u, v, label + ' neighbor'), label + ' luminance')
-        neighbors.append(g.math('POWER', g.math('MAXIMUM', value, 0), 1 / 2.2))
-    dx = g.math('SUBTRACT', neighbors[1], neighbors[0])
-    dy = g.math('SUBTRACT', neighbors[3], neighbors[2])
-    dx = g.switch(inputs['Match Mode'], dx, smart_dx, 'Classic or Smart gradient X')
-    dy = g.switch(inputs['Match Mode'], dy, smart_dy, 'Classic or Smart gradient Y')
-    ax, ay = g.math('ABSOLUTE', dx), g.math('ABSOLUTE', dy)
-    magnitude = g.math('SQRT', g.math('ADD', g.math('MULTIPLY', dx, dx), g.math('MULTIPLY', dy, dy)))
-    diagonal = g.mix(g.math('GREATER_THAN', g.math('MULTIPLY', dx, dy), 0), 2, 3)
-    edge_index = g.mix(g.math('GREATER_THAN', ax, g.math('MULTIPLY', ay, 2.414214)), diagonal, 1)
-    edge_index = g.mix(g.math('GREATER_THAN', ay, g.math('MULTIPLY', ax, 2.414214)), edge_index, 0)
-    edge_index = g.math('ADD', edge_index, len(ramp), label='Contour atlas offset')
-    edge_gate = g.math('MULTIPLY', inputs['Contours'], g.math('GREATER_THAN', magnitude, inputs['Edge Threshold']))
-    index = g.mix(edge_gate, index, edge_index, label='Fill or contour')
+    # --- Branch 1: First-Class Dither Engine ---
+    # Compute Dither virtual pixel size for outline sampling step
+    dither_px_by_w = g.math('DIVIDE', dimensions[0], g.math('MAXIMUM', inputs['Dither Target Width'], 16.0))
+    dither_step_px = g.math('MAXIMUM', g.mix(inputs['Dither Res Mode'], inputs['Dither Pixel Size'], dither_px_by_w), 1.0)
+    dither_outline_mask = outlines.pixel_outlines(
+        g, inputs, original, dimensions, (uv[0], uv[1]),
+        dither_step_px, inputs['Dither Edge Sensitivity'], inputs['Dither Geometry Edges'],
+    )
+    dither_out = dither.build_dither(g, inputs, original, dimensions, (uv[0], uv[1]), dither_outline_mask)
 
-    # Scaling local UVs changes ink size without changing grid spacing. Explicit
-    # bounds prevent neighboring atlas glyphs leaking when scale is below one.
-    importance = g.math('MAXIMUM', smart_tone, g.math('MULTIPLY', magnitude, 2, clamp=True))
-    small = g.math('MINIMUM', inputs['Min Scale'], inputs['Max Scale'])
-    large = g.math('MAXIMUM', inputs['Min Scale'], inputs['Max Scale'])
-    varying_scale = g.mix(importance, small, large, label='Per-cell glyph size')
-    smart_scale = g.math('MINIMUM', g.math('MULTIPLY', inputs['Glyph Scale'],
-        g.mix(inputs['Scale Strength'], 1, varying_scale)), 1)
-    scale = g.switch(inputs['Match Mode'], inputs['Glyph Scale'], smart_scale, 'Classic or Smart scale')
-    local_u = g.math('ADD', g.math('DIVIDE', g.math('SUBTRACT', local_u, 0.5), scale), 0.5)
-    local_v = g.math('ADD', g.math('DIVIDE', g.math('SUBTRACT', local_v, 0.5), scale), 0.5)
-    bounds = 1.0
-    for coordinate in (local_u, local_v):
-        bounds = g.math('MULTIPLY', bounds, g.math('GREATER_THAN', coordinate, 0))
-        bounds = g.math('MULTIPLY', bounds, g.math('LESS_THAN', coordinate, 1))
-    atlas = g.node('CompositorNodeImage', 'Glyph atlas')
-    atlas.image = atlas_image
-    mask = g.luminance(g.sample(atlas.outputs[0], g.math('DIVIDE', g.math('ADD', index, local_u), len(ramp) + 4, label='Atlas U'), local_v, 'Glyph lookup', nearest=True), 'Glyph mask')
-    mask = g.math('MULTIPLY', mask, bounds)
-    separate = g.node('CompositorNodeSeparateColor', 'Source alpha')
-    g.put(separate.inputs[0], sampled)
-    mask = g.math('MULTIPLY', mask, separate.outputs['Alpha'])
-    color = g.node('ShaderNodeVectorMath', 'Color brightness')
-    color.operation = 'SCALE'
-    g.put(color.inputs[0], sampled)
-    g.put(color.inputs['Scale'], inputs['Color Gain'])
-    ink = g.mix(inputs['Color Mode'], inputs['Foreground'], color.outputs['Vector'], color=True, label='Monochrome or color')
-    albedo_info = g.node('CompositorNodeImageInfo', 'Albedo availability')
-    g.put(albedo_info.inputs[0], inputs['Albedo'])
-    albedo_available = g.math('GREATER_THAN', g.separate(albedo_info.outputs['Dimensions'], 'Albedo dimensions')[0], 1)
-    color_source = g.mix(albedo_available, original, inputs['Albedo'], color=True, label='Albedo or Combined fallback')
-    averaged_color = smart.blur(g, color_source, dimensions, columns, rows, 0.35, 'Smart color averaging')
-    smart_color = g.sample(averaged_color, center_u, center_v, 'Smart cell color')
-    smart_ink = g.mix(inputs['Color Mode'], inputs['Foreground'], smart_color, color=True)
-    smart_ink = smart.readable_color(g, smart_ink, inputs['Background'],
-        g.mix(inputs['Color Mode'], 1, inputs['Saturation']),
-        g.mix(inputs['Color Mode'], 1, inputs['Color Gain']), inputs['Minimum Contrast'])
-    ink = g.switch(inputs['Match Mode'], ink, smart_ink, 'Classic or Smart ink', color=True)
-    background = g.mix(inputs['Transparent'], inputs['Background'], (0, 0, 0, 1), color=True, label='Background color')
-    art = g.mix(mask, background, ink, color=True, label='Draw glyphs')
-    alpha = g.node('CompositorNodeSetAlpha', 'Output transparency')
-    alpha.inputs['Type'].default_value = 'Replace Alpha'
-    g.put(alpha.inputs['Image'], art)
-    g.put(alpha.inputs['Alpha'], g.mix(inputs['Transparent'], 1, mask))
-    art = alpha.outputs[0]
+    # Static lazy switch between ASCII (False) and Dither (True)
+    effect_art = g.switch(inputs['Is Dither'], ascii_out, dither_out, 'ASCII or Dither effect', color=True)
+
+    # Shared post-polish (Glow, Scanlines, Vignette)
+    effect_art = _apply_finish(g, inputs, effect_art, dimensions, (uv[0], uv[1]))
+
+    # --- Shared Scene Masking (Per-Object Exclusion & World Background Mode) ---
     channels = g.node('CompositorNodeSeparateColor', 'Object and world coverage')
     g.put(channels.inputs[0], inputs['Object Mask'])
-    excluded = g.math('MULTIPLY', channels.outputs['Red'], 1, clamp=True)
-    surface = g.math('MULTIPLY', channels.outputs['Green'], 1, clamp=True)
-    world_ascii = g.math('COMPARE', inputs['World Mode'], 0)
-    world_solid = g.math('COMPARE', inputs['World Mode'], 2)
-    world_transparent = g.math('COMPARE', inputs['World Mode'], 3)
+    excluded = g.math('MULTIPLY', channels.outputs['Red'], 1.0, clamp=True)
+    surface = g.math('MULTIPLY', channels.outputs['Green'], 1.0, clamp=True)
+
+    world_effect = g.math('COMPARE', inputs['World Mode'], 0.0)
+    world_solid = g.math('COMPARE', inputs['World Mode'], 2.0)
+    world_transparent = g.math('COMPARE', inputs['World Mode'], 3.0)
     world_replaced = g.math('ADD', world_solid, world_transparent)
-    world_color = g.mix(world_transparent, inputs['Background'], (0, 0, 0, 0),
-                       color=True, label='World replacement')
+
+    solid_world_bg = g.switch(inputs['Is Dither'], inputs['Background'], inputs['Dither Dark'],
+                              'Solid world color', color=True)
+    world_color = g.mix(world_transparent, solid_world_bg, (0.0, 0.0, 0.0, 0.0),
+                        color=True, label='World replacement')
     world_base = g.mix(surface, world_color, original, color=True, label='Preserve native surfaces')
     base = g.mix(world_replaced, original, world_base, color=True, label='Original or replaced world')
-    coverage = g.mix(world_ascii, surface, 1, label='Include world in ASCII')
+
+    coverage = g.mix(world_effect, surface, 1.0, label='Include world in effect')
     coverage = g.math('SUBTRACT', coverage, excluded, clamp=True)
-    # Only pixels with an actual included-surface contribution are hardened.
-    # Thresholding 1-excluded would also eat native objects' antialiased edges.
+
     included = g.math('SUBTRACT', surface, excluded, clamp=True)
-    edge_coverage = g.math('GREATER_THAN', included, inputs['Edge Coverage Threshold'])
-    coverage = g.mix(g.math('MULTIPLY', inputs['Remove Original Edge'], edge_coverage),
-                     coverage, 1, label='Remove native surface fringe')
-    selective = g.mix(coverage, base, art, color=True, label='Object and world selection')
-    # An unavailable Cycles viewport pass is a constant, not an image. Keep the
-    # full-image ASCII preview in that case; EEVEE supplies the actual AOV.
-    mask_info = g.node('CompositorNodeImageInfo', 'Mask image availability')
-    g.put(mask_info.inputs[0], inputs['Object Mask'])
-    mask_dimensions = g.separate(mask_info.outputs['Dimensions'], 'Mask dimensions')
-    available = g.math('GREATER_THAN', mask_dimensions[0], 1)
-    selected_art = g.mix(g.math('MULTIPLY', inputs['Use Object Mask'], available),
-                         art, selective, color=True, label='Selective or full-frame ASCII')
-    result = g.mix(g.math('MULTIPLY', inputs['Strength'], inputs['Enabled']), original, selected_art, color=True, label='Effect strength')
-    output = g.node('NodeGroupOutput', 'ASCII output')
+    edge_cov = g.math('GREATER_THAN', included, 0.01)
+    coverage = g.mix(g.math('MULTIPLY', inputs['Clean Silhouette'], edge_cov),
+                     coverage, 1.0, label='Clean silhouette edge')
+
+    selective = g.mix(coverage, base, effect_art, color=True, label='Object and world selection')
+    mask_avail = outlines.pass_available(g, inputs['Object Mask'], 'Mask image')
+    selected_art = g.mix(g.math('MULTIPLY', inputs['Use Object Mask'], mask_avail),
+                         effect_art, selective, color=True, label='Selective or full-frame')
+
+    result = g.mix(g.math('MULTIPLY', inputs['Strength'], inputs['Enabled']),
+                   original, selected_art, color=True, label='Effect strength')
+
+    output = g.node('NodeGroupOutput', 'Effect output')
     g.put(output.inputs['Image'], result)
     return tree
 
@@ -285,24 +315,32 @@ def effect_node(scene):
 
 
 def bind_controls(node, scene):
+    settings = scene.ascii_render
     for name, socket_type, prop, expression in CONTROLS:
         socket = node.inputs[name]
-        value = getattr(scene.ascii_render, prop)
-        if scene.ascii_render.bl_rna.properties[prop].type == 'ENUM':
-            value = next(item.value for item in scene.ascii_render.bl_rna.properties[prop].enum_items
-                         if item.identifier == value)
-        socket.default_value = value
+        value = getattr(settings, prop)
+        rna_prop = settings.bl_rna.properties[prop]
+        if rna_prop.type == 'ENUM':
+            value = next(item.value for item in rna_prop.enum_items if item.identifier == value)
+        if socket_type == 'NodeSocketBool':
+            socket.default_value = bool(eval(expression, {'__builtins__': {}}, {'value': value}))
+        elif socket_type == 'NodeSocketInt':
+            socket.default_value = int(value)
+        else:
+            socket.default_value = value
+
         components = range(4) if socket_type == 'NodeSocketColor' else (None,)
         for component in components:
-            fcurve = socket.driver_add('default_value') if component is None else socket.driver_add('default_value', component)
+            fcurve = (socket.driver_add('default_value') if component is None
+                      else socket.driver_add('default_value', component))
             driver = fcurve.driver
             driver.type = 'SCRIPTED'
-            for old_variable in list(driver.variables):
-                driver.variables.remove(old_variable)
-            variable = driver.variables.new()
-            variable.name = 'value'
-            variable.type = 'SINGLE_PROP'
-            target = variable.targets[0]
+            for old_var in list(driver.variables):
+                driver.variables.remove(old_var)
+            var = driver.variables.new()
+            var.name = 'value'
+            var.type = 'SINGLE_PROP'
+            target = var.targets[0]
             target.id_type = 'SCENE'
             target.id = scene
             target.data_path = f'ascii_render.{prop}' + ('' if component is None else f'[{component}]')
@@ -314,7 +352,7 @@ def freeze_controls(node):
     for name, socket_type, _, _ in CONTROLS:
         socket = node.inputs.get(name)
         if socket is None:
-            continue  # Older saved node groups may not have the newer controls.
+            continue
         value = tuple(socket.default_value) if socket_type == 'NodeSocketColor' else socket.default_value
         socket.driver_remove('default_value')
         socket.default_value = value
@@ -327,30 +365,25 @@ def upgrade(scene):
     old = node.node_tree
     tree = scene.compositing_node_group
     controls = {name for name, _, _, _ in CONTROLS}
-    # Group interface identifiers change when sockets are inserted. Blender can
-    # retain an old mask link on an unrelated numeric input, and drop output
-    # links entirely. Restore both directions explicitly by semantic name.
     links = [(socket.name, socket.links[0].from_socket) for socket in node.inputs
              if socket.is_linked and socket.name not in controls]
     destinations = [(socket.name, link.to_socket) for socket in node.outputs for link in socket.links]
     if not destinations:
-        # Recover the main output of projects already migrated by 1.2.0.
         output = next((n for n in tree.nodes if n.type == 'GROUP_OUTPUT' and n.is_active_output), None)
         image = next((s for s in output.inputs if s.type == 'RGBA'), None) if output else None
         if image is not None and not image.is_linked:
             destinations.append(('Image', image))
-    values = {socket.name: socket.default_value[:] if socket.type in {'RGBA', 'VECTOR'} else socket.default_value
-              for socket in node.inputs if hasattr(socket, 'default_value')}
     freeze_controls(node)
+    # Remove any legacy drivers left from older schema inputs
+    for socket in node.inputs:
+        try:
+            socket.driver_remove('default_value')
+        except Exception:
+            pass
     node.node_tree = build_effect(scene.ascii_render)
     for socket in node.inputs:
         for link in list(socket.links):
             tree.links.remove(link)
-    for name, value in values.items():
-        if name in node.inputs:
-            if isinstance(node.inputs[name], bpy.types.NodeSocketBool):
-                value = bool(value)
-            node.inputs[name].default_value = value
     for name, source in links:
         if name in node.inputs:
             tree.links.new(source, node.inputs[name])
@@ -359,7 +392,11 @@ def upgrade(scene):
             tree.links.new(node.outputs[name], target)
     bind_controls(node, scene)
     if old.users == 0:
+        images = list(dict.fromkeys(n.image for n in old.nodes if n.type == 'IMAGE' and n.image))
         bpy.data.node_groups.remove(old)
+        for img in images:
+            if img.users == 0 and img.get(OWNER):
+                bpy.data.images.remove(img)
 
 
 def install(scene):
@@ -369,6 +406,7 @@ def install(scene):
         from .coverage import sync_scene
         sync_scene(scene)
         return existing
+
     tree = scene.compositing_node_group
     if tree is None:
         tree = bpy.data.node_groups.new(f'{scene.name} • Compositor', 'CompositorNodeTree')
@@ -380,35 +418,37 @@ def install(scene):
         output.location = (600, 0)
         tree.links.new(source.outputs['Image'], output.inputs['Image'])
     elif tree.library:
-        raise RuntimeError('Make the scene compositor local before adding ASCII Render')
+        raise RuntimeError('Make the scene compositor local before adding ASCII & Dither Render')
     elif tree.users > 1:
-        # Scene-specific drivers must never affect another scene sharing a tree.
         tree = tree.copy()
         scene.compositing_node_group = tree
+
     output = next((n for n in tree.nodes if n.type == 'GROUP_OUTPUT' and n.is_active_output), None)
     if output is None:
         raise RuntimeError('The scene compositor needs an active Group Output node')
     image_input = next((s for s in output.inputs if s.type == 'RGBA'), None)
     if image_input is None:
         raise RuntimeError('The compositor Group Output needs a Color image socket')
+
     original_source = image_input.links[0].from_socket if image_input.is_linked else None
     effect = build_effect(scene.ascii_render)
     node = tree.nodes.new('CompositorNodeGroup')
     node.node_tree = effect
-    node.name = 'ASCII Render'
-    node.label = 'ASCII Render'
+    node.name = 'ASCII & Dither Render'
+    node.label = 'ASCII & Dither Render'
     node[OWNER] = True
     node.use_custom_color = True
-    node.color = (0.10, 0.28, 0.22)
-    node.location = (output.location.x - 240, output.location.y)
-    node.width = 220
+    node.color = (0.10, 0.28, 0.24)
+    node.location = (output.location.x - 260, output.location.y)
+    node.width = 230
+
     try:
         bind_controls(node, scene)
         if original_source:
             tree.links.new(original_source, node.inputs['Image'])
-            # Keep a Viewer that was showing this same final image in sync.
             for viewer in tree.nodes:
-                if viewer.type == 'VIEWER' and viewer.inputs[0].is_linked and viewer.inputs[0].links[0].from_socket == original_source:
+                if (viewer.type == 'VIEWER' and viewer.inputs[0].is_linked
+                        and viewer.inputs[0].links[0].from_socket == original_source):
                     tree.links.new(node.outputs['Image'], viewer.inputs[0])
         else:
             node.inputs['Image'].default_value = tuple(image_input.default_value)
@@ -417,6 +457,7 @@ def install(scene):
         tree.nodes.remove(node)
         bpy.data.node_groups.remove(effect)
         raise
+
     scene.render.use_compositing = True
     from .coverage import sync_scene
     sync_scene(scene)
@@ -424,27 +465,30 @@ def install(scene):
 
 
 def refresh_atlas(scene):
+    """Update SDF and Pixel glyph atlases in place when the character ramp changes."""
     node = effect_node(scene)
     if node is None:
         return
-    ramp = character_ramp(scene.ascii_render)
+    if node.node_tree.get('ascii_schema', 0) < SCHEMA:
+        upgrade(scene)
+        node = effect_node(scene)
+    ramp = fonts.character_ramp(scene.ascii_render)
+    n_fill = len(ramp)
+    n_total = n_fill + 4
     tree = node.node_tree
-    old_images = [n.image for n in tree.nodes if n.type == 'IMAGE' and n.image]
-    atlas = atlas_for(ramp)
-    tree.nodes['Glyph atlas'].image = atlas
-    for name, image in zip(('Glyph descriptors', 'Glyph features', 'Glyph density order'), smart.descriptors_for(atlas)):
-        tree.nodes[name].image = image
-    tree.nodes['Fill glyph index'].inputs[1].default_value = len(ramp)
-    tree.nodes['Last fill index'].inputs[1].default_value = len(ramp) - 1
-    tree.nodes['Contour atlas offset'].inputs[1].default_value = len(ramp)
-    tree.nodes['Atlas U'].inputs[1].default_value = len(ramp) + 4
-    count = len(ramp) + 4
-    candidates = len(set(ramp + '-|/\\'))
-    tree.nodes['Smart rank count'].inputs[1].default_value = candidates - 1
-    for offset in (0, -1, 1, -2, 2):
-        tree.nodes[f'Smart candidate {offset}'].inputs[1].default_value = candidates - 1
-        tree.nodes[f'Descriptor U {offset}'].inputs[1].default_value = candidates
-        tree.nodes[f'Smart atlas count {offset}'].inputs[1].default_value = count - 1
+
+    old_images = list(dict.fromkeys(
+        tree.nodes[name].image for name in ('SDF Glyph Atlas', 'Pixel Glyph Atlas')
+        if name in tree.nodes and tree.nodes[name].image))
+
+    sdf_img, pix_img = fonts.atlases_for(ramp)
+    tree.nodes['SDF Glyph Atlas'].image = sdf_img
+    tree.nodes['Pixel Glyph Atlas'].image = pix_img
+    tree.nodes['Fill ramp scale'].inputs[1].default_value = float(n_fill - 1)
+    tree.nodes['Last fill index'].inputs[1].default_value = float(n_fill - 1)
+    tree.nodes['Contour atlas offset'].inputs[1].default_value = float(n_fill)
+    tree.nodes['Atlas U'].inputs[1].default_value = float(n_total)
+
     for old in old_images:
         if old.users == 0 and old.get(OWNER):
             bpy.data.images.remove(old)
@@ -461,21 +505,27 @@ def remove(scene):
     value = tuple(node.inputs['Image'].default_value)
     destinations = [link.to_socket for link in node.outputs['Image'].links]
     effect = node.node_tree
-    # Drivers belong to the containing tree, not to the group being removed.
-    for name, socket_type, _, _ in CONTROLS:
-        node.inputs[name].driver_remove('default_value')
+
+    for socket in node.inputs:
+        try:
+            socket.driver_remove('default_value')
+        except Exception:
+            pass
     tree.nodes.remove(node)
+
     from .coverage import OWNED, cleanup_unused
     for helper in list(tree.nodes):
         if helper.get(OWNED) == 'source':
             tree.nodes.remove(helper)
+
     for socket in destinations:
         if source:
             tree.links.new(source, socket)
         else:
             socket.default_value = value
+
     if effect.users == 0:
-        images = [n.image for n in effect.nodes if n.type == 'IMAGE' and n.image]
+        images = list(dict.fromkeys(n.image for n in effect.nodes if n.type == 'IMAGE' and n.image))
         bpy.data.node_groups.remove(effect)
         for image in images:
             if image.users == 0 and image.get(OWNER):

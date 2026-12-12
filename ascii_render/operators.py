@@ -1,3 +1,6 @@
+"""Operators and artist-curated presets for ASCII & Dither Render 2.0."""
+
+import math
 import bpy
 from bpy.props import BoolProperty, EnumProperty
 
@@ -21,8 +24,8 @@ def start_preview(context):
 
 class ASCII_OT_setup(bpy.types.Operator):
     bl_idname = 'ascii_render.setup'
-    bl_label = 'Add ASCII Render'
-    bl_description = 'Add ASCII before the scene compositor output and start live preview'
+    bl_label = 'Add ASCII & Dither Render'
+    bl_description = 'Add the ASCII & Dither compositor effect and start live viewport preview'
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
@@ -32,14 +35,14 @@ class ASCII_OT_setup(bpy.types.Operator):
         except Exception as exc:
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
-        self.report({'INFO'}, 'ASCII Render added. F12 renders a frame; Ctrl+F12 renders animation.')
+        self.report({'INFO'}, 'ASCII & Dither Render added. F12 renders a frame; Ctrl+F12 renders animation.')
         return {'FINISHED'}
 
 
 class ASCII_OT_remove(bpy.types.Operator):
     bl_idname = 'ascii_render.remove'
-    bl_label = 'Remove ASCII Effect'
-    bl_description = 'Remove the ASCII node and reconnect its original image source'
+    bl_label = 'Remove Effect'
+    bl_description = 'Remove the compositor node and restore the original image connection'
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
@@ -50,7 +53,7 @@ class ASCII_OT_remove(bpy.types.Operator):
 class ASCII_OT_preview(bpy.types.Operator):
     bl_idname = 'ascii_render.preview'
     bl_label = 'Live Preview'
-    bl_description = 'Show ASCII in Rendered or Material Preview without changing shading or view direction'
+    bl_description = 'Enable live compositor preview in 3D viewports'
 
     def execute(self, context):
         if context.scene.ascii_render.preview_mode == 'CAMERA' and context.scene.camera is None:
@@ -65,56 +68,364 @@ class ASCII_OT_preview(bpy.types.Operator):
 class ASCII_OT_stop_preview(bpy.types.Operator):
     bl_idname = 'ascii_render.stop_preview'
     bl_label = 'Hide Preview'
-    bl_description = 'Restore previous viewport compositor settings; final renders still use ASCII'
+    bl_description = 'Restore previous viewport compositor settings; F12 renders still use the effect'
 
     def execute(self, context):
         context.scene.ascii_render.preview_in_viewport = False
         return {'FINISHED'}
 
 
-PRESETS = {
-    'TERMINAL': dict(color_mode='MONO', foreground=(0.15, 1.0, 0.30, 1),
-        background=(0.002, 0.006, 0.003, 1), columns=120, contrast=1.15,
-        gamma=1.0, exposure=0.0, invert=False, character_set='CLASSIC', contours=True),
-    'PAPER': dict(color_mode='MONO', foreground=(0.015, 0.012, 0.009, 1),
-        background=(0.95, 0.91, 0.82, 1), columns=140, contrast=1.15,
-        gamma=1.0, exposure=0.0, invert=True, character_set='DETAILED', contours=True),
-    'COLOR': dict(color_mode='COLOR', background=(0.003, 0.003, 0.006, 1),
-        columns=140, contrast=1.15, gamma=1.0, exposure=0.3, invert=False,
-        character_set='DETAILED', color_gain=2.0, contours=True),
-    'COARSE': dict(color_mode='MONO', foreground=(0.85, 0.93, 1.0, 1),
-        background=(0.004, 0.007, 0.012, 1), columns=72, contrast=1.5,
-        gamma=1.0, exposure=0.0, invert=False, character_set='MINIMAL', contours=False),
+class ASCII_OT_camera_preview(bpy.types.Operator):
+    bl_idname = 'ascii_render.camera_preview'
+    bl_label = 'Render Camera Preview'
+    bl_description = 'Render the active camera with final settings and full geometry passes (without saving to disk)'
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene.camera is not None and not bpy.app.is_job_running('RENDER')
+
+    def execute(self, context):
+        from .coverage import sync_scene
+        sync_scene(context.scene)
+        return bpy.ops.render.render('INVOKE_DEFAULT', write_still=False)
+
+
+ASCII_PRESETS = {
+    'ASCII_CINEMATIC': dict(
+        effect_mode='ASCII',
+        ascii_grid_mode='COLUMNS',
+        ascii_columns=120,
+        ascii_cell_aspect=1.5,
+        ascii_font_style='MODERN',
+        ascii_charset='EDITORIAL',
+        ascii_glyph_scale=0.92,
+        ascii_stroke_weight=0.52,
+        ascii_dynamic_size=0.45,
+        ascii_color_mode='SCENE',
+        ascii_color_source='COMBINED',
+        ascii_background=(0.005, 0.008, 0.014, 1.0),
+        ascii_color_brightness=1.45,
+        ascii_saturation=1.05,
+        ascii_cell_bg_tint=0.18,
+        ascii_exposure=0.0,
+        ascii_contrast=1.12,
+        ascii_gamma=1.0,
+        ascii_invert=False,
+        ascii_shadow_cutoff=0.06,
+        ascii_tone_dither=0.38,
+        ascii_detail=0.25,
+        ascii_depth_fade=0.25,
+        ascii_depth_range=12.0,
+        ascii_outlines=True,
+        ascii_edge_sensitivity=0.42,
+        ascii_geo_edges=0.75,
+        ascii_outline_boost=0.22,
+        finish_glow=0.0,
+        finish_scanlines=0.0,
+        finish_vignette=0.14,
+    ),
+    'ASCII_TERMINAL': dict(
+        effect_mode='ASCII',
+        ascii_grid_mode='COLUMNS',
+        ascii_columns=116,
+        ascii_cell_aspect=1.5,
+        ascii_font_style='PIXEL',
+        ascii_charset='STANDARD',
+        ascii_glyph_scale=0.92,
+        ascii_stroke_weight=0.52,
+        ascii_dynamic_size=0.0,
+        ascii_color_mode='MONO',
+        ascii_foreground=(0.14, 0.96, 0.34, 1.0),
+        ascii_background=(0.002, 0.008, 0.004, 1.0),
+        ascii_exposure=0.0,
+        ascii_contrast=1.18,
+        ascii_gamma=1.0,
+        ascii_invert=False,
+        ascii_shadow_cutoff=0.05,
+        ascii_tone_dither=0.35,
+        ascii_detail=0.20,
+        ascii_depth_fade=0.18,
+        ascii_outlines=True,
+        ascii_edge_sensitivity=0.45,
+        ascii_geo_edges=0.75,
+        ascii_outline_boost=0.30,
+        finish_glow=0.32,
+        finish_scanlines=0.38,
+        finish_vignette=0.28,
+    ),
+    'ASCII_EDITORIAL': dict(
+        effect_mode='ASCII',
+        ascii_grid_mode='COLUMNS',
+        ascii_columns=124,
+        ascii_cell_aspect=1.5,
+        ascii_font_style='MODERN',
+        ascii_charset='EDITORIAL',
+        ascii_glyph_scale=0.92,
+        ascii_stroke_weight=0.64,
+        ascii_dynamic_size=0.35,
+        ascii_color_mode='MONO',
+        ascii_foreground=(0.002, 0.002, 0.002, 1.0),
+        ascii_background=(1.0, 0.95, 0.84, 1.0),
+        ascii_exposure=-0.1,
+        ascii_contrast=1.28,
+        ascii_gamma=1.0,
+        ascii_invert=True,
+        ascii_shadow_cutoff=0.04,
+        ascii_tone_dither=0.40,
+        ascii_detail=0.25,
+        ascii_depth_fade=0.0,
+        ascii_outlines=True,
+        ascii_edge_sensitivity=0.42,
+        ascii_geo_edges=0.85,
+        ascii_outline_boost=0.0,
+        finish_glow=0.0,
+        finish_scanlines=0.0,
+        finish_vignette=0.08,
+    ),
+    'ASCII_FULLCOLOR': dict(
+        effect_mode='ASCII',
+        ascii_grid_mode='COLUMNS',
+        ascii_columns=110,
+        ascii_cell_aspect=1.5,
+        ascii_font_style='MODERN',
+        ascii_charset='EDITORIAL',
+        ascii_glyph_scale=0.92,
+        ascii_stroke_weight=0.55,
+        ascii_dynamic_size=0.20,
+        ascii_color_mode='TERMINAL',
+        ascii_color_source='COMBINED',
+        ascii_color_brightness=1.55,
+        ascii_saturation=1.18,
+        ascii_terminal_bg_dark=0.76,
+        ascii_exposure=0.1,
+        ascii_contrast=1.10,
+        ascii_gamma=1.0,
+        ascii_invert=False,
+        ascii_shadow_cutoff=0.02,
+        ascii_tone_dither=0.42,
+        ascii_detail=0.20,
+        ascii_depth_fade=0.0,
+        ascii_outlines=True,
+        ascii_edge_sensitivity=0.38,
+        ascii_geo_edges=0.70,
+        ascii_outline_boost=0.25,
+        finish_glow=0.08,
+        finish_scanlines=0.0,
+        finish_vignette=0.12,
+    ),
+    'ASCII_DOTS': dict(
+        effect_mode='ASCII',
+        ascii_grid_mode='COLUMNS',
+        ascii_columns=96,
+        ascii_cell_aspect=1.0,
+        ascii_font_style='MODERN',
+        ascii_charset='DOTS',
+        ascii_glyph_scale=0.94,
+        ascii_stroke_weight=0.52,
+        ascii_dynamic_size=0.72,
+        ascii_color_mode='SCENE',
+        ascii_color_source='COMBINED',
+        ascii_background=(0.008, 0.008, 0.012, 1.0),
+        ascii_color_brightness=1.50,
+        ascii_saturation=1.12,
+        ascii_cell_bg_tint=0.06,
+        ascii_exposure=0.0,
+        ascii_contrast=1.15,
+        ascii_gamma=1.0,
+        ascii_invert=False,
+        ascii_shadow_cutoff=0.06,
+        ascii_tone_dither=0.35,
+        ascii_detail=0.18,
+        ascii_depth_fade=0.20,
+        ascii_outlines=False,
+        finish_glow=0.10,
+        finish_scanlines=0.0,
+        finish_vignette=0.15,
+    ),
+    'ASCII_BLUEPRINT': dict(
+        effect_mode='ASCII',
+        ascii_grid_mode='COLUMNS',
+        ascii_columns=128,
+        ascii_cell_aspect=1.5,
+        ascii_font_style='MODERN',
+        ascii_charset='TECHNICAL',
+        ascii_glyph_scale=0.92,
+        ascii_stroke_weight=0.36,
+        ascii_dynamic_size=0.30,
+        ascii_color_mode='DUOTONE',
+        ascii_foreground=(0.76, 0.94, 1.0, 1.0),
+        ascii_foreground_shadow=(0.14, 0.42, 0.78, 1.0),
+        ascii_background=(0.008, 0.026, 0.075, 1.0),
+        ascii_exposure=0.0,
+        ascii_contrast=1.15,
+        ascii_gamma=1.0,
+        ascii_invert=False,
+        ascii_shadow_cutoff=0.05,
+        ascii_tone_dither=0.30,
+        ascii_detail=0.25,
+        ascii_depth_fade=0.30,
+        ascii_outlines=True,
+        ascii_edge_sensitivity=0.52,
+        ascii_geo_edges=1.0,
+        ascii_outline_boost=0.35,
+        finish_glow=0.18,
+        finish_scanlines=0.12,
+        finish_vignette=0.22,
+    ),
 }
+
+DITHER_PRESETS = {
+    'DITHER_OBRA': dict(
+        effect_mode='DITHER',
+        dither_pattern='BAYER8',
+        dither_res_mode='PIXELS',
+        dither_pixel_size=2.0,
+        dither_spread=1.0,
+        dither_color_mode='DUOTONE',
+        dither_light_color=(0.92, 0.84, 0.68, 1.0),
+        dither_dark_color=(0.008, 0.007, 0.006, 1.0),
+        dither_exposure=-0.22,
+        dither_contrast=1.24,
+        dither_gamma=1.0,
+        dither_invert=False,
+        dither_outlines=True,
+        dither_edge_sensitivity=0.45,
+        dither_geo_edges=0.90,
+        dither_outline_color=(0.008, 0.007, 0.006, 1.0),
+        finish_glow=0.0,
+        finish_scanlines=0.0,
+        finish_vignette=0.14,
+    ),
+    'DITHER_BLUENOISE': dict(
+        effect_mode='DITHER',
+        dither_pattern='BLUENOISE',
+        dither_res_mode='PIXELS',
+        dither_pixel_size=1.0,
+        dither_spread=1.0,
+        dither_color_mode='DUOTONE',
+        dither_light_color=(0.96, 0.93, 0.87, 1.0),
+        dither_dark_color=(0.010, 0.012, 0.018, 1.0),
+        dither_exposure=-0.22,
+        dither_contrast=1.24,
+        dither_gamma=1.0,
+        dither_invert=False,
+        dither_outlines=True,
+        dither_edge_sensitivity=0.42,
+        dither_geo_edges=0.85,
+        dither_outline_color=(0.010, 0.012, 0.018, 1.0),
+        finish_glow=0.0,
+        finish_scanlines=0.0,
+        finish_vignette=0.12,
+    ),
+    'DITHER_PS1': dict(
+        effect_mode='DITHER',
+        dither_pattern='BAYER4',
+        dither_res_mode='PIXELS',
+        dither_pixel_size=3.0,
+        dither_spread=0.95,
+        dither_color_mode='SCENE',
+        dither_levels=6,
+        dither_saturation=1.12,
+        dither_brightness=1.08,
+        dither_exposure=0.0,
+        dither_contrast=1.08,
+        dither_gamma=1.0,
+        dither_invert=False,
+        dither_outlines=False,
+        finish_glow=0.0,
+        finish_scanlines=0.22,
+        finish_vignette=0.18,
+    ),
+    'DITHER_GAMEBOY': dict(
+        effect_mode='DITHER',
+        dither_pattern='BAYER4',
+        dither_res_mode='PIXELS',
+        dither_pixel_size=3.0,
+        dither_spread=1.0,
+        dither_color_mode='PALETTE',
+        dither_palette='GAMEBOY',
+        dither_exposure=0.0,
+        dither_contrast=1.15,
+        dither_gamma=1.0,
+        dither_invert=False,
+        dither_outlines=True,
+        dither_edge_sensitivity=0.38,
+        dither_geo_edges=0.85,
+        dither_outline_color=(0.005, 0.04, 0.005, 1.0),
+        finish_glow=0.0,
+        finish_scanlines=0.16,
+        finish_vignette=0.14,
+    ),
+    'DITHER_RISO': dict(
+        effect_mode='DITHER',
+        dither_pattern='HALFTONE',
+        dither_res_mode='PIXELS',
+        dither_pixel_size=2.5,
+        dither_spread=1.0,
+        dither_angle=math.radians(45.0),
+        dither_color_mode='PALETTE',
+        dither_palette='RISO',
+        dither_exposure=0.0,
+        dither_contrast=1.10,
+        dither_gamma=1.0,
+        dither_invert=False,
+        dither_outlines=True,
+        dither_edge_sensitivity=0.40,
+        dither_geo_edges=0.80,
+        dither_outline_color=(0.006, 0.045, 0.068, 1.0),
+        finish_glow=0.0,
+        finish_scanlines=0.0,
+        finish_vignette=0.10,
+    ),
+    'DITHER_CYBER': dict(
+        effect_mode='DITHER',
+        dither_pattern='BLUENOISE',
+        dither_res_mode='PIXELS',
+        dither_pixel_size=2.0,
+        dither_spread=1.0,
+        dither_color_mode='PALETTE',
+        dither_palette='CYBER',
+        dither_exposure=0.0,
+        dither_contrast=1.15,
+        dither_gamma=1.0,
+        dither_invert=False,
+        dither_outlines=True,
+        dither_edge_sensitivity=0.46,
+        dither_geo_edges=0.85,
+        dither_outline_color=(0.004, 0.002, 0.015, 1.0),
+        finish_glow=0.30,
+        finish_scanlines=0.32,
+        finish_vignette=0.25,
+    ),
+}
+
+ALL_PRESETS = {**ASCII_PRESETS, **DITHER_PRESETS}
 
 
 class ASCII_OT_preset(bpy.types.Operator):
     bl_idname = 'ascii_render.preset'
-    bl_label = 'Apply ASCII Preset'
-    bl_description = 'Apply a ready-made ASCII style'
+    bl_label = 'Apply Style Preset'
+    bl_description = 'Apply a ready-made visual style (preserves object exclusions and world mode)'
     bl_options = {'REGISTER', 'UNDO'}
 
-    preset: EnumProperty(items=[('TERMINAL', 'Terminal', ''), ('PAPER', 'Paper', ''),
-                               ('COLOR', 'Color', ''), ('COARSE', 'Coarse', '')])
+    preset: EnumProperty(
+        items=[(key, key, '') for key in ALL_PRESETS],
+    )
 
     def execute(self, context):
         settings = context.scene.ascii_render
-        for name, value in PRESETS[self.preset].items():
+        for name, value in ALL_PRESETS[self.preset].items():
             setattr(settings, name, value)
-        settings.cell_aspect = 1.5
-        settings.glyph_scale = 1.0
-        settings.edge_threshold = 0.18
-        settings.strength = 1.0
-        settings.sort_by_density = True
         settings.transparent_background = False
+        settings.strength = 1.0
         settings.enabled = True
         return {'FINISHED'}
 
 
 class ASCII_OT_selected(bpy.types.Operator):
     bl_idname = 'ascii_render.selected'
-    bl_label = 'Set ASCII on Selected Objects'
-    bl_description = 'Choose whether selected objects use ASCII or their original rendered style'
+    bl_label = 'Set Effect on Selected Objects'
+    bl_description = 'Choose whether selected objects use the stylized effect or stay normally shaded'
     bl_options = {'REGISTER', 'UNDO'}
 
     enabled: BoolProperty(default=True)
@@ -129,9 +440,16 @@ class ASCII_OT_selected(bpy.types.Operator):
             if obj.is_editable:
                 obj.ascii_render_enabled = self.enabled
                 count += 1
-        self.report({'INFO'}, f'ASCII {"enabled" if self.enabled else "disabled"} for {count} object(s)')
+        self.report({'INFO'}, f'Effect {"enabled" if self.enabled else "disabled"} for {count} object(s)')
         return {'FINISHED'}
 
 
-CLASSES = (ASCII_OT_setup, ASCII_OT_remove, ASCII_OT_preview, ASCII_OT_stop_preview, ASCII_OT_preset,
-           ASCII_OT_selected)
+CLASSES = (
+    ASCII_OT_setup,
+    ASCII_OT_remove,
+    ASCII_OT_preview,
+    ASCII_OT_stop_preview,
+    ASCII_OT_preset,
+    ASCII_OT_selected,
+    ASCII_OT_camera_preview,
+)
